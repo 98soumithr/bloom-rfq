@@ -1,0 +1,35 @@
+{%- macro meter(label, used, total, value_text, warn=false) -%}
+{%- set pct = ((used / total) * 100)|round|int if (total and used is not none) else 0 -%}
+<div class="meter{% if warn or pct >= 85 %} meter-warn{% endif %}">
+  <div class="meter-top"><span>{{ label }}</span><strong>{{ value_text }}</strong></div>
+  <div class="meter-bar" role="presentation"><span style="width: {{ [pct, 100]|min }}%"></span></div>
+</div>
+{%- endmacro -%}
+<section id="healthbar" class="status-panel" hx-get="{{ root }}/console/health" hx-trigger="every 10s" hx-swap="outerHTML" aria-label="System status">
+  <div class="nav-label">System status</div>
+  <ul class="svc-list">
+  {% for s in health.services %}
+    <li class="svc {% if s.up %}up{% elif s.up is none %}unknown{% else %}down{% endif %}" title="{{ s.url }} — {{ s.detail }}">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="svc-name">{{ s.name if s.name|lower == 'n8n' else s.name|capitalize }}</span>
+      <span class="svc-state">{% if s.up %}UP{% elif s.up is none %}…{% else %}DOWN{% endif %}</span>
+    </li>
+  {% else %}
+    <li class="svc unknown"><span class="dot" aria-hidden="true"></span><span class="svc-name">No HEALTH_URLS configured</span></li>
+  {% endfor %}
+  </ul>
+  <div class="meters">
+    {% if health.disk and health.disk.total %}
+      {{ meter('Disk', health.disk.total - health.disk.free, health.disk.total, (health.disk.free|fmt_bytes) ~ ' free', health.disk_low) }}
+    {% else %}
+      <div class="meter"><div class="meter-top"><span>Disk</span><strong>{{ health.disk.free|fmt_bytes }} free</strong></div></div>
+    {% endif %}
+    {% if health.container_memory %}
+      {{ meter('Console memory', health.container_memory.used, health.container_memory.total, (health.container_memory.used|fmt_bytes) ~ ' / ' ~ (health.container_memory.total|fmt_bytes)) }}
+    {% endif %}
+    {% if health.memory %}
+      {{ meter('Server memory', health.memory.used, health.memory.total, (health.memory.used|fmt_bytes) ~ ' / ' ~ (health.memory.total|fmt_bytes)) }}
+    {% endif %}
+    <div class="meter meter-plain"><div class="meter-top"><span>Queue</span><strong>{{ health.queue }}{% if health.running %} · {{ health.running }} running{% endif %}</strong></div></div>
+  </div>
+</section>

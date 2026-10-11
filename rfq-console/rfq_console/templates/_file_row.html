@@ -1,0 +1,31 @@
+<tr class="lab-{{ f.effective_label or 'container' }}{% if f.needs_review %} needs-review{% endif %}">
+  <td class="c-name">
+    <div class="fname" data-depth="{{ [f.depth, 4]|min }}">{% if f.depth %}<span class="muted" aria-hidden="true">↳ </span>{% endif %}<span class="break">{{ f.name }}</span></div>
+    {% if f.container_path %}<div class="tiny muted break" data-depth="{{ [f.depth, 4]|min }}">in {{ f.container_path }}</div>{% endif %}
+    {% if f.note %}<div class="tiny warn-text" data-depth="{{ [f.depth, 4]|min }}">{{ f.note }}</div>{% endif %}
+  </td>
+  <td>{{ f.kind }}{% if f.kind == 'image' and f.width %}<div class="tiny muted">{{ f.width }}×{{ f.height }}{% if f.inline %} · inline{% endif %}</div>{% endif %}</td>
+  <td class="num">{{ f.size|fmt_bytes }}</td>
+  <td class="num">{{ f.pages if f.pages is not none and f.kind == 'pdf' else '—' }}</td>
+  <td class="num">{{ '%.1f'|format(f.max_mp) if f.max_mp is not none else '—' }}{% if f.safe_mode %}<div><span class="tag tag-warn">safe mode</span></div>{% endif %}{% if f.held %}<div><span class="tag tag-bad">held</span></div>{% endif %}</td>
+  <td class="c-label">
+    {% if f.effective_label %}
+      <span class="label l-{{ f.effective_label }}">{{ f.effective_label|label_title }}</span>
+      {% if f.label_override %}<div class="tiny muted">changed by user (was {{ f.label|label_title }})</div>{% endif %}
+      {% if f.needs_review %}<div><span class="tag tag-warn">needs review</span></div>{% endif %}
+      {% if user.is_admin and f.kind not in ('email', 'zip') %}
+      <details class="relabel"><summary>change</summary>
+        <form method="post" action="{{ root }}/console/runs/{{ run.id }}/files/{{ f.id }}/label" data-confirm="Change the label and rerun from Decide?">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <select name="label" aria-label="New label">{% for l in LABELS %}<option value="{{ l }}" {% if l == f.effective_label %}selected{% endif %}>{{ LABEL_TITLES[l] }}</option>{% endfor %}</select>
+          <button class="btn btn-sm" type="submit">Apply &amp; rerun</button>
+        </form>
+      </details>
+      {% endif %}
+    {% else %}<span class="muted">container</span>{% endif %}
+  </td>
+  <td class="num">{{ '%.2f'|format(f.confidence) if f.confidence is not none else '—' }}<div class="tiny muted">{{ f.method or '' }}</div></td>
+  <td class="c-evidence">{% if f.evidence_list %}<ul class="plain tiny">{% for e in f.evidence_list[:4] %}<li>{{ e }}</li>{% endfor %}</ul>{% else %}<span class="muted">—</span>{% endif %}</td>
+  <td class="c-action"><span class="act {% if f.action and f.action.startswith('process') %}act-process{% elif f.action and (f.action.startswith('held') or f.action.startswith('unreadable')) %}act-bad{% endif %}">{{ f.action or '—' }}</span></td>
+  <td>{% if f.rel_path %}<a class="btn btn-sm btn-ghost" href="{{ root }}/console/runs/{{ run.id }}/files/{{ f.id }}/download" title="Download the original">Download</a>{% endif %}</td>
+</tr>

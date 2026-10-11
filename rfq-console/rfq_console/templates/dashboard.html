@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m with context %}
+{% set active_nav = 'dashboard' %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Dashboard</h1>
+    <p class="muted">How the RFQ inbox is doing: what came in, what was delivered to Dropbox, what was skipped and why.</p>
+  </div>
+  <nav class="seg" aria-label="Period">
+    {% for key, (label, _) in ranges.items() %}
+    <a href="{{ root }}/console?range={{ key }}" class="seg-item {% if key == range %}active{% endif %}"{% if key == range %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+</div>
+
+{%- macro delta(cur, prev) -%}
+{%- if prev is not none and (cur or prev) -%}
+{%- set d = cur - prev -%}
+{%- if d > 0 %}<span class="delta up">▲ {{ d }}</span>{% elif d < 0 %}<span class="delta down">▼ {{ -d }}</span>{% else %}<span class="delta">no change</span>{% endif %} vs previous {{ 'day' if range == 'today' else 'period' }}
+{%- endif -%}
+{%- endmacro -%}
+
+{% set s = summary %}
+<div class="kpis kpis-6">
+  {{ m.stat("Emails received", s.total, delta(s.total, prev.total if prev else none), "neutral",
+            '<svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>') }}
+  {{ m.stat("Delivered to Dropbox", s.processed, (s.by_outcome['review'] ~ ' flagged for review') if s.by_outcome['review'] else 'all clean', "ok",
+            '<svg class="ico" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>') }}
+  {{ m.stat("Items extracted", s.items, 'rows on factory sheets', "neutral",
+            '<svg class="ico" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>') }}
+  {{ m.stat("Skipped", s.by_outcome['skipped'], 'not an RFQ, links, forms', "skip",
+            '<svg class="ico" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>') }}
+  {{ m.stat("Failed", s.by_outcome['failed'], ('success rate ' ~ s.success_rate ~ '%') if s.success_rate is not none else 'nothing processed yet', "bad",
+            '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>') }}
+  {{ m.stat("Avg. processing time", s.avg_process_s|fmt_duration, 'per delivered email', "run",
+            '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>') }}
+</div>
+
+{% include "_live_now.html" %}
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Emails per day</h2>
+      <p class="muted small">Last {{ chart_days }} days, by outcome ({{ tz_label }}). Click a day to see what happened.</p>
+    </div>
+    {{ legend }}
+  </div>
+  <div class="chart-wrap">{{ chart }}</div>
+  <details class="table-view">
+    <summary>Show as table</summary>
+    <div class="scroll-x">
+    <table>
+      <thead><tr><th>Day</th>{% for o, t in outcome_titles.items() %}<th class="num">{{ t }}</th>{% endfor %}<th class="num">Total</th></tr></thead>
+      <tbody>
+      {% for d in series|reverse %}
+        <tr><td><a href="{{ root }}/console/activity?view=day&date={{ d.date.isoformat() }}">{{ d.date.strftime('%a %d %b') }}</a></td>
+          {% for o in outcome_titles %}<td class="num">{{ d[o] or '—' }}</td>{% endfor %}<td class="num"><strong>{{ d.total }}</strong></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </details>
+</section>
+
+<div class="grid-3">
+  <section class="card">
+    <h2>What was processed</h2>
+    <p class="muted small">Delivered emails by what carried the fixture details.</p>
+    {{ m.hbars(s.process_kinds, s.processed, "Nothing delivered in this period.") }}
+  </section>
+  <section class="card">
+    <h2>Why emails were skipped</h2>
+    <p class="muted small">Skipped emails get an alert explaining why; nothing is uploaded.</p>
+    {{ m.hbars(s.skip_reasons, s.by_outcome['skipped'], "Nothing skipped in this period.") }}
+  </section>
+  <section class="card">
+    <h2>Why runs failed</h2>
+    <p class="muted small">Open a failed run for the cause and the suggested fix.</p>
+    {{ m.hbars(s.failures, s.by_outcome['failed'], "No failures in this period.") }}
+    {% if s.by_outcome['failed'] %}<a class="btn btn-sm" href="{{ root }}/console/runs?status=failed">See failed runs</a>{% endif %}
+  </section>
+</div>
+
+<section class="card table-card">
+  <div class="card-head pad">
+    <h2>Latest emails</h2>
+    <a class="btn btn-sm btn-ghost" href="{{ root }}/console/runs">All runs →</a>
+  </div>
+  {{ m.run_table(recent, root, show_day=true, empty="No emails yet. n8n posts every email that reaches the RFQ inbox here, within about a minute.") }}
+</section>
+<p class="muted tiny foot-note">{{ delivered_files }} files confirmed in Dropbox in total · days shown in {{ tz_label }} (your browser's time zone).</p>
+{% endblock %}

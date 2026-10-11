@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% set active_nav = 'runs' %}
+{% block title %}Runs{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Runs</h1>
+    <p class="muted">Every RFQ email from intake to Dropbox delivery. Newest first · refreshes every 10 seconds.</p>
+  </div>
+  <form method="get" action="{{ root }}/console/runs" class="search" role="search">
+    {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+    <span class="search-field">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="search" name="q" value="{{ q }}" placeholder="Search project, sender, subject…" aria-label="Search runs">
+    </span>
+    <button class="btn" type="submit">Search</button>
+    {% if q %}<a class="btn btn-ghost" href="{{ root }}/console/runs{% if status %}?status={{ status }}{% endif %}">Clear</a>{% endif %}
+  </form>
+</div>
+{% include "_runs_table.html" %}
+{% endblock %}

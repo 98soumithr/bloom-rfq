@@ -1,0 +1,98 @@
+{# Full-mode results: redaction, extraction, factory sheet. Rendered only when those stages ran. #}
+{% if redact_out %}
+<section class="card" aria-labelledby="red-h">
+  <div class="card-head">
+    <h2 id="red-h">Redaction</h2>
+    <span class="tag tag-info" title="The scorecard and flags never hold a run: the factory PDF is delivered unless a hard-fail rule triggers.">Informational — delivered automatically</span>
+  </div>
+  <div class="stats">
+    <div class="stat"><span class="stat-v">{{ redact_out.pages_out }}/{{ redact_out.pages_in }}</span><span class="stat-l">pages out / in</span></div>
+    <div class="stat"><span class="stat-v">{{ redact_out.boxes or 0 }}</span><span class="stat-l">removals</span></div>
+    <div class="stat {% if redact_out.scorecard.leaks %}stat-warn{% endif %}"><span class="stat-v">{{ redact_out.scorecard.leaks or 0 }}</span><span class="stat-l">possible leaks</span></div>
+    <div class="stat {% if redact_out.scorecard.wrongly_removed %}stat-warn{% endif %}"><span class="stat-v">{{ redact_out.scorecard.wrongly_removed or 0 }}</span><span class="stat-l">possibly over-redacted</span></div>
+    <div class="stat"><span class="stat-v">{{ redact_out.entities|length }}</span><span class="stat-l">names in register</span></div>
+    <div class="stat {% if redact_out.over_cap %}stat-warn{% endif %}"><span class="stat-v">{{ redact_out.size_mb if redact_out.size_mb is not none else '—' }} MB</span><span class="stat-l">factory PDF{% if redact_out.over_cap %} (over cap){% endif %}</span></div>
+  </div>
+  <dl class="kv">
+    <dt>Job</dt><dd><code>{{ redact_out.job_id }}</code> · {{ redact_out.docs|length }} PDF(s), {{ redact_out.expected_pages }} page(s) sent{% if redact_out.attempts > 1 %} · <span class="warn-text">submitted {{ redact_out.attempts }} times (service restart)</span>{% endif %} · {% if redact_out.deleted %}deleted on the service{% else %}<span class="warn-text">not deleted yet</span>{% endif %}</dd>
+    {% if redact_out.body_only %}<dt>Input</dt><dd>Generated from the email body: {% for d in redact_out.docs %}<code>{{ d.name }}</code>{% if d.photos %} (+ photo){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+    {% if redact_out.safe_mode %}<dt>Safe mode</dt><dd><span class="tag tag-warn">requested</span> <span class="small muted">{{ redact_out.safe_mode_reasons|join('; ') }}</span></dd>{% endif %}
+    {% if redact_out.held_out %}<dt>Held out</dt><dd class="warn-text">{% for d in redact_out.docs if not d.readable %}{{ d.name }} — {{ d.problem }}{% if not loop.last %}; {% endif %}{% endfor %}</dd>{% endif %}
+    {% if redact_out.pages_dropped %}<dt>Pages dropped</dt><dd>{% for p in redact_out.pages_dropped %}p.{{ p.page }} ({{ p.type }}){% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+    {% if redact_out.entities %}<dt>Register</dt><dd class="small">{% for e in redact_out.entities %}<span class="tag">{{ e.type|replace('_', ' ') }}</span> {{ e.name }}{% if not loop.last %} · {% endif %}{% endfor %}</dd>{% endif %}
+    {% if redact_out.errors %}<dt>Service notes</dt><dd class="small">{{ redact_out.errors|join('; ') }}</dd>{% endif %}
+  </dl>
+  {% for d in redact_out.downgraded %}<div class="alert alert-error small">{{ d }} (test setting — never use in production)</div>{% endfor %}
+  {% set main_flags = redact_out.flags|rejectattr('severity', 'equalto', 'info')|list %}
+  {% set info_flags = redact_out.flags|selectattr('severity', 'equalto', 'info')|list %}
+  {% if main_flags %}
+  <table class="compact flags">
+    <thead><tr><th>Flag</th><th>Where</th><th>Detail</th></tr></thead>
+    <tbody>{% for f in main_flags %}<tr><td><span class="sev sev-{{ f.severity }}">{{ f.severity|replace('_', ' ') }}</span></td><td class="small nowrap">{{ f.where }}</td><td class="small break">{{ f.detail }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p class="small muted">No leak, over-redaction or review flags.</p>{% endif %}
+  {% if info_flags %}<details class="small"><summary>{{ info_flags|length }} info note{{ 's' if info_flags|length != 1 }}</summary>
+    <ul class="plain">{% for f in info_flags %}<li><span class="muted">{{ f.where }}:</span> {{ f.detail }}</li>{% endfor %}</ul></details>{% endif %}
+</section>
+{% endif %}
+
+{% if extract_out and not extract_out.skipped %}
+<section class="card table-card" aria-labelledby="ext-h">
+  <div class="card-head pad"><h2 id="ext-h">Extraction — per file</h2><span class="muted small">One 8085 job per spec PDF, on the original</span></div>
+  <div class="scroll-x">
+  <table class="compact">
+    <thead><tr><th>File</th><th>Job</th><th class="num">Fixtures</th><th>Codes</th><th class="num">Images</th><th>Flags</th><th class="num">Time</th></tr></thead>
+    <tbody>
+    {% for key in extract_out.order %}{% set d = extract_out.docs.get(key) %}{% if d %}
+      <tr>
+        <td class="small break">{{ d.name }}</td>
+        <td class="small">{% if d.job_id %}<code>{{ d.job_id }}</code>{% else %}—{% endif %}{% if d.attempts and d.attempts > 1 %} <span class="tag tag-warn">recreated</span>{% endif %}</td>
+        <td class="num">{{ d.fixture_count }}</td>
+        <td class="small">{% for c in d.codes %}<code>{{ c }}</code> {% endfor %}</td>
+        <td class="num">{{ d.images }}/{{ d.fixture_count }}{% if d.no_image %}<div class="tiny muted">none: {{ d.no_image|join(', ') }}</div>{% endif %}</td>
+        <td class="small">{% if d.flags %}<ul class="plain warn-text">{% for f in d.flags %}<li>{{ f }}</li>{% endfor %}</ul>{% else %}<span class="muted">none</span>{% endif %}
+          {% set issues = d.fixtures|selectattr('issues')|list %}
+          {% set suspects = d.fixtures|selectattr('grouping_suspect')|list %}
+          {% if issues or suspects %}<details class="tiny"><summary>{{ issues|length + suspects|length }} extraction note(s)</summary><ul class="plain">
+            {% for f in issues %}<li><code>{{ f.fixture_id }}</code>: {{ f.issues|join('; ') }}</li>{% endfor %}
+            {% for f in suspects %}<li><code>{{ f.fixture_id }}</code>: grouping — {{ f.grouping_suspect }}</li>{% endfor %}
+          </ul></details>{% endif %}</td>
+        <td class="num small">{{ d.duration_s|fmt_duration if d.duration_s is not none else '—' }}</td>
+      </tr>
+    {% endif %}{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if extract_out.missing_codes %}<p class="pad small warn-text">Expected but not extracted: {% for m in extract_out.missing_codes %}<code>{{ m.code }}</code> <span class="muted">({{ m.where }})</span>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+</section>
+{% endif %}
+
+{% if combine_out %}
+<section class="card" aria-labelledby="sheet-h">
+  <div class="card-head"><h2 id="sheet-h">Factory sheet</h2>
+    {% if sheet_delivery %}<a class="btn btn-sm btn-ghost" href="{{ root }}/console/runs/{{ run.id }}/outputs/{{ sheet_delivery.id }}">Download .xlsx</a>{% endif %}</div>
+  <dl class="kv">
+    <dt>Goes to</dt><dd><strong>Factory/</strong> — with the redacted FACTORY.pdf, the only files that go to factories. The item folders (one per code, next to Factory/) hold unredacted pages, images and drawings for Bloom's own use.</dd>
+    <dt>File</dt><dd><code>{{ combine_out.sheet.name }}</code> · {{ combine_out.sheet.rows }} row(s), one per item · {{ combine_out.sheet.images }} image(s) ·
+      {% if combine_out.sheet.recheck.ok %}<span class="res res-ok">structure checked</span>{% else %}<span class="res res-failed">check failed</span>{% endif %}</dd>
+    <dt>Model room (Q)</dt><dd>{% if combine_out.model_room.q_yes %}<strong>Yes</strong> on every item row{% else %}blank{% endif %}<div class="small muted">{{ combine_out.model_room.reason }}</div>
+      {% if combine_out.model_room.quantities %}<div class="tiny muted">Model-room quantities in the email (recorded, not written to O): {% for q in combine_out.model_room.quantities %}{% if q.code %}{{ q.code }}: {% endif %}{{ q.qty }}{% if not loop.last %}; {% endif %}{% endfor %}</div>{% endif %}</dd>
+    <dt>Quantity (O)</dt><dd>{% if combine_out.overrides %}{{ combine_out.overrides|length }} body quantit{{ 'y' if combine_out.overrides|length == 1 else 'ies' }} replaced the document value:
+      <ul class="plain small">{% for i in combine_out.overrides %}<li><code>{{ i.code }}</code> {{ i.qty_doc }} → <strong>{{ i.qty }}</strong> <span class="muted">({{ i.qty_source }})</span></li>{% endfor %}</ul>
+      {% else %}<span class="muted">No body quantity disagreed with a document.</span>{% endif %}</dd>
+    <dt>Names scrubbed</dt><dd>{% if combine_out.scrubbed %}{{ combine_out.scrubbed|length }} cell(s) — see below{% elif combine_out.scrub_names %}<span class="muted">none found ({{ combine_out.scrub_names|length }} name variant(s) checked)</span>{% else %}<span class="muted">no names in the redaction register</span>{% endif %}</dd>
+    {% if combine_out.duplicates %}<dt>Deduped</dt><dd class="small">{% for d in combine_out.duplicates %}<code>{{ d.code }}</code> in {{ d.file }} → kept <code>{{ d.kept }}</code> ({{ d.kept_file }}){% if d.options %} <span class="tag">options folded</span>{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}</dd>{% endif %}
+    {% if combine_out.conflicts %}<dt>Conflicts</dt><dd class="small warn-text">{% for c in combine_out.conflicts %}<code>{{ c.code }}</code> in {{ c.file }} is a different item from {{ c.first_file }} — both rows kept{% if not loop.last %}; {% endif %}{% endfor %}</dd>{% endif %}
+  </dl>
+  {% if combine_out.scrubbed %}
+  <h3>Scrubbed cells</h3>
+  <table class="compact scrub">
+    <thead><tr><th>Cell</th><th>Item</th><th>Names removed</th><th>Before</th><th>After</th></tr></thead>
+    <tbody>{% for c in combine_out.scrubbed %}
+      <tr><td class="mono">{{ c.cell }}<div class="tiny muted">{{ c.column }}</div></td><td class="mono small">{{ c.code }}</td>
+        <td class="small">{{ c.names|join(', ') }}</td><td class="small break muted">{{ c.before }}</td><td class="small break">{{ c.after or '(empty)' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}

@@ -1,0 +1,6 @@
+fastapi
+uvicorn[standard]
+pytesseract
+pillow
+pdf2image
+python-multipart

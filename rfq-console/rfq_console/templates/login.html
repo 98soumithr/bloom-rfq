@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block bodyclass %}login-page{% endblock %}
+{% block mainclass %}login-shell{% endblock %}
+{% block content %}
+<section class="login-hero" aria-hidden="false">
+  <div class="hero-brand">{% include "_logo.html" %}<span class="brand-text"><span class="brand-name">Bloom RFQ</span><span class="brand-product">Automation</span></span></div>
+  <div class="hero-copy">
+    <h1>From inbox to factory sheet, automatically.</h1>
+    <p>Every RFQ email is read, redacted, extracted and delivered to Dropbox, with a full audit trail for each step.</p>
+    <ul class="hero-points">
+      <li><span class="hp-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg></span><span><strong>Email analysis</strong>RFQs are recognised; schedules, forms and links are set aside.</span></li>
+      <li><span class="hp-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span><span><strong>Redaction</strong>Client and designer names removed before anything reaches a factory.</span></li>
+      <li><span class="hp-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg></span><span><strong>Factory sheet</strong>One row per item, quantities and model-room pricing filled in.</span></li>
+      <li><span class="hp-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span><span><strong>Verified delivery</strong>Every file checked against Dropbox before the run is marked done.</span></li>
+    </ul>
+  </div>
+  <div class="hero-foot">Bloom Lighting Group · internal tool</div>
+</section>
+
+<section class="login-panel">
+  <div class="login-card">
+    <div class="login-brand-sm">{% include "_logo.html" %}<span>Bloom RFQ Automation</span></div>
+    <h2>Sign in</h2>
+    <p class="muted login-sub">Welcome back. Sign in to your workspace.</p>
+    {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" action="{{ root }}/console/login" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ next }}">
+      <label>Email
+        <input type="email" name="email" value="{{ email }}" autocomplete="username" placeholder="you@company.com" required autofocus>
+      </label>
+      <label>Password
+        <input type="password" name="password" autocomplete="current-password" placeholder="••••••••••" required>
+      </label>
+      <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+    </form>
+    <p class="muted small login-foot">Need an account? Ask your workspace administrator.</p>
+  </div>
+</section>
+{% endblock %}

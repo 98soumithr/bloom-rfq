@@ -1,0 +1,67 @@
+{% macro stepper(stage_rows, compact=false) -%}
+<ol class="stepper{% if compact %} stepper-sm{% endif %}" aria-label="Pipeline progress">
+  {% for st in STAGES %}{% set row = stage_rows.get(st) %}{% set sst = row.status if row else 'pending' %}
+  <li class="step s-{{ sst }}" title="{{ STAGE_TITLES[st] }}: {{ {'ok': 'done', 'skipped': 'skipped', 'failed': 'failed', 'running': 'running', 'waiting': 'waiting'}.get(sst, 'not reached') }}">
+    <span class="step-dot" aria-hidden="true">{% if sst == 'ok' %}<svg class="ico" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>{% elif sst == 'failed' %}<svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>{% elif sst == 'skipped' %}<svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>{% else %}{{ loop.index }}{% endif %}</span>
+    <span class="step-label">{{ STAGE_TITLES[st] }}</span>
+  </li>
+  {% endfor %}
+</ol>
+{%- endmacro %}
+
+{% macro run_table(items, root, show_day=false, empty="No emails in this period.") -%}
+<div class="scroll-x">
+<table class="runs runs-compact">
+  <thead><tr>
+    <th class="c-time">{% if show_day %}Received{% else %}Time{% endif %}</th>
+    <th>Project</th>
+    <th class="c-status">Status</th>
+    <th>Why</th>
+    <th class="num">Items</th>
+    <th class="c-dur">Took</th>
+  </tr></thead>
+  <tbody>
+  {% for item in items %}{% set r = item.row %}
+    <tr class="st-{{ r.status }} clickable" data-peek="{{ root }}/console/runs/{{ r.id }}/peek" tabindex="0" aria-label="Open {{ r.project_name or r.id }}">
+      <td class="c-time"><time datetime="{{ r.received_at }}" data-local{% if not show_day %} data-format="hm"{% endif %}>{{ r.received_at|fmt_time }}</time></td>
+      <td class="c-project">
+        <a class="run-link" href="{{ root }}/console/runs/{{ r.id }}">{{ r.project_name or '(no project yet)' }}</a>
+        <div class="tiny muted ellipsis" title="{{ r.subject }}">{{ r.from_addr|display_name }} · {{ r.subject or '(no subject)' }}</div>
+      </td>
+      <td class="c-status">{% with badge = item.badge %}{% include "_badge.html" %}{% endwith %}</td>
+      <td class="c-reason"><div class="clamp" title="{{ r.reason or '' }}">{{ r.reason or '—' }}</div></td>
+      <td class="num">{{ r.item_count if r.item_count else '—' }}</td>
+      <td class="c-dur">{{ item.duration|fmt_duration }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="empty"><div class="empty-title">{{ empty }}</div></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{%- endmacro %}
+
+{% macro stat(label, value, sub="", tone="neutral", icon="") -%}
+<div class="kpi">
+  <div class="kpi-top"><span class="kpi-label">{{ label }}</span>{% if icon %}<span class="kpi-ico k-{{ tone }}">{{ icon|safe }}</span>{% endif %}</div>
+  <div class="kpi-value">{{ value }}</div>
+  {% if sub %}<div class="kpi-sub">{{ sub|safe }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro hbars(rows, total, empty) -%}
+{% if rows %}
+<ul class="hbars">
+  {% set mx = rows[0][1] %}
+  {% for title, n in rows %}
+  <li>
+    <span class="hb-label">{{ title }}</span>
+    <span class="hb-track"><span class="hb-fill" style="width: {{ [(100 * n / mx)|round|int, 3]|max }}%"></span></span>
+    <span class="hb-val">{{ n }}{% if total %} <span class="muted">· {{ (100 * n / total)|round|int }}%</span>{% endif %}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted small">{{ empty }}</p>
+{% endif %}
+{%- endmacro %}

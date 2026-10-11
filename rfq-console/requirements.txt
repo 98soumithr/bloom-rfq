@@ -1,0 +1,17 @@
+# Runtime (pinned to the versions the test suite ran against)
+fastapi==0.141.1
+starlette==1.0.0
+uvicorn==0.46.0
+Jinja2==3.1.6
+python-multipart==0.0.26
+httpx==0.28.1
+itsdangerous==2.2.0
+bcrypt==5.0.0
+pypdf==3.17.4
+pypdfium2==5.7.1
+python-docx==1.2.0
+Pillow==12.2.0
+# factory sheet (vendored bloom_rfq workbook code) and body-only spec PDFs
+openpyxl==3.1.5
+reportlab==4.4.10
+anthropic==1.8.0

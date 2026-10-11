@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m with context %}
+{% set active_nav = 'activity' %}
+{% block title %}{{ 'Week' if view == 'week' else 'Day' }} · Daily & weekly{% endblock %}
+{% block content %}
+{% set base = root ~ '/console/activity?view=' ~ view ~ '&date=' %}
+<div class="page-head">
+  <div>
+    <h1>{% if view == 'week' %}Week of {{ first.strftime('%-d %b') }} – {{ last.strftime('%-d %b %Y') }}{% else %}{{ day.strftime('%A, %-d %B %Y') }}{% endif %}
+      {% if (view == 'day' and day == today) or (view == 'week' and first <= today <= last) %}<span class="tag tag-now">{{ 'Today' if view == 'day' else 'This week' }}</span>{% endif %}</h1>
+    <p class="muted">Every email received {{ 'this week' if view == 'week' else 'this day' }}, what happened to it and why ({{ tz_label }}).</p>
+  </div>
+  <div class="act-tools">
+    <nav class="seg" aria-label="View">
+      <a class="seg-item {% if view == 'day' %}active{% endif %}" href="{{ root }}/console/activity?view=day&date={{ (day if view == 'day' else (today if first <= today <= last else first)).isoformat() }}">Day</a>
+      <a class="seg-item {% if view == 'week' %}active{% endif %}" href="{{ root }}/console/activity?view=week&date={{ day.isoformat() }}">Week</a>
+    </nav>
+    <div class="pager-nav">
+      <a class="btn btn-sm" href="{{ base }}{{ prev_d.isoformat() }}" aria-label="Previous {{ view }}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></a>
+      <a class="btn btn-sm" href="{{ base }}{{ today.isoformat() }}">Today</a>
+      <a class="btn btn-sm" href="{{ base }}{{ next_d.isoformat() }}" aria-label="Next {{ view }}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>
+    </div>
+    <form method="get" action="{{ root }}/console/activity" class="date-form" data-autosubmit>
+      <input type="hidden" name="view" value="{{ view }}">
+      <input type="date" name="date" value="{{ day.isoformat() }}" max="{{ today.isoformat() }}" aria-label="Pick a date">
+      <noscript><button class="btn btn-sm">Go</button></noscript>
+    </form>
+  </div>
+</div>
+
+{% set s = summary %}
+<div class="kpis kpis-6">
+  {{ m.stat("Received", s.total) }}
+  {{ m.stat("Delivered", s.processed, (s.by_outcome['review'] ~ ' need review') if s.by_outcome['review'] else '') }}
+  {{ m.stat("Items extracted", s.items) }}
+  {{ m.stat("Skipped", s.by_outcome['skipped']) }}
+  {{ m.stat("Failed", s.by_outcome['failed']) }}
+  {{ m.stat("In progress", s.by_outcome['active']) }}
+</div>
+
+<section class="card week-card">
+  <div class="card-head">
+    <h2>{% if view == 'week' %}Days of the week{% else %}This week{% endif %}</h2>
+    {{ legend }}
+  </div>
+  <div class="week-grid">
+    {% for w in week %}{% set d = w.d %}
+    <a class="day-cell {% if view == 'day' and d.date == day %}selected{% endif %} {% if d.date == today %}is-today{% endif %} {% if d.date > today %}future{% endif %}"
+       href="{{ root }}/console/activity?view=day&date={{ d.date.isoformat() }}"{% if view == 'day' and d.date == day %} aria-current="date"{% endif %}>
+      <span class="dc-top"><span class="dc-dow">{{ d.date.strftime('%a') }}</span><span class="dc-date">{{ d.date.strftime('%-d %b') }}</span></span>
+      <span class="dc-total">{{ d.total }}<span class="dc-unit"> email{{ 's' if d.total != 1 }}</span></span>
+      {{ w.mini }}
+      <span class="dc-counts">
+        {% if d.delivered or d.review %}<span class="c-ok">{{ d.delivered + d.review }} delivered</span>{% endif %}
+        {% if d.skipped %}<span>{{ d.skipped }} skipped</span>{% endif %}
+        {% if d.failed %}<span class="c-bad">{{ d.failed }} failed</span>{% endif %}
+        {% if d.active %}<span class="c-run">{{ d.active }} running</span>{% endif %}
+        {% if not d.total %}<span class="muted">—</span>{% endif %}
+      </span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+
+{% if view == 'day' or not groups %}
+{% set g = groups[0] if groups else none %}
+<section class="card table-card">
+  <div class="card-head pad"><h2>{% if view == 'week' %}Emails this week{% else %}Emails on {{ day.strftime('%A %-d %b') }}{% endif %}</h2><span class="muted small">Click a row for details</span></div>
+  {{ m.run_table(g.runs if g else [], root, empty=("Nothing received this " ~ view ~ ".")) }}
+</section>
+{% else %}
+{% for g in groups|reverse %}
+<section class="card table-card">
+  <div class="card-head pad">
+    <h2>{{ g.day.date.strftime('%A %-d %b') }}</h2>
+    <a class="btn btn-sm btn-ghost" href="{{ root }}/console/activity?view=day&date={{ g.day.date.isoformat() }}">Open day →</a>
+  </div>
+  {{ m.run_table(g.runs, root) }}
+</section>
+{% endfor %}
+{% endif %}
+
+{% if s.skip_reasons or s.failures %}
+<div class="grid-2">
+  <section class="card"><h2>Why emails were skipped</h2>{{ m.hbars(s.skip_reasons, s.by_outcome['skipped'], "Nothing skipped.") }}</section>
+  <section class="card"><h2>Why runs failed</h2>{{ m.hbars(s.failures, s.by_outcome['failed'], "No failures.") }}</section>
+</div>
+{% endif %}
+{% endblock %}

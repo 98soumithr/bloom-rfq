@@ -1,0 +1,98 @@
+{% import "_macros.html" as m with context %}
+<div id="peek" class="peek"{% if is_active %} hx-get="{{ root }}/console/runs/{{ run.id }}/peek" hx-trigger="every 4s" hx-swap="outerHTML"{% endif %}>
+  <div class="peek-head">
+    <div class="peek-kicker"><span class="mono">{{ run.id }}</span>{% if is_active %}<span class="live-pill"><span class="live-dot on" aria-hidden="true"></span>Live · updates every 4 s</span>{% endif %}</div>
+    <h2 class="peek-title" id="drawer-title">{{ run.project_name or '(no project name yet)' }}</h2>
+    <div class="head-meta">{% with badge = badge %}{% include "_badge.html" %}{% endwith %}
+      {% if run.safe_mode %}<span class="tag tag-warn">safe mode</span>{% endif %}</div>
+    <dl class="peek-meta">
+      <dt>Subject</dt><dd class="break">{{ run.subject or '(no subject)' }}</dd>
+      <dt>From</dt><dd class="break">{{ run.from_addr or '—' }}</dd>
+      <dt>Received</dt><dd><time datetime="{{ run.received_at }}" data-local>{{ run.received_at|fmt_time }}</time></dd>
+      <dt>{% if is_active %}Running for{% else %}Took{% endif %}</dt><dd>{{ duration|fmt_duration }}</dd>
+    </dl>
+    <div class="peek-actions">
+      <a class="btn btn-primary btn-sm" href="{{ root }}/console/runs/{{ run.id }}">Open full details</a>
+      {% if dropbox_url and run.status in ('done', 'done_review') %}<a class="btn btn-sm" href="{{ dropbox_url }}" target="_blank" rel="noopener">Open in Dropbox</a>{% endif %}
+      {% if sheet_delivery %}<a class="btn btn-sm" href="{{ root }}/console/runs/{{ run.id }}/outputs/{{ sheet_delivery.id }}">Factory sheet</a>{% endif %}
+      <a class="btn btn-sm btn-ghost" href="{{ root }}/console/runs/{{ run.id }}/eml">Email (.eml)</a>
+    </div>
+  </div>
+
+  <section class="peek-sec">
+    <h3>Pipeline</h3>
+    {{ m.stepper(stage_rows, compact=true) }}
+  </section>
+
+  {% if failure %}
+  <section class="peek-sec problem-mini">
+    <h3>What went wrong</h3>
+    <p><strong>{{ failure.title }}.</strong> {{ failure.cause }}{% if failure.stage %} <span class="muted">(stage: {{ STAGE_TITLES.get(failure.stage, failure.stage) }})</span>{% endif %}</p>
+    <p class="small"><strong>Suggested action:</strong> {{ failure.suggestion }}</p>
+  </section>
+  {% endif %}
+
+  {% if run.reason %}
+  <section class="peek-sec">
+    <h3>Decision</h3>
+    <p>{{ run.reason }}</p>
+    {% if model_room.requested %}<p class="small"><span class="tag">model room</span> Column Q = Yes on every item row.</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if review_notes %}
+  <section class="peek-sec review-mini">
+    <h3>Needs review</h3>
+    <ul class="plain small">{% for n in review_notes[:5] %}<li>{{ n }}</li>{% endfor %}</ul>
+    {% if review_notes|length > 5 %}<p class="tiny muted">+{{ review_notes|length - 5 }} more on the full page</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if items %}
+  <section class="peek-sec">
+    <h3>Items on the factory sheet <span class="count-chip">{{ items|length }}</span></h3>
+    <table class="mini-table">
+      <thead><tr><th>Code</th><th>Item</th><th class="num">Qty</th></tr></thead>
+      <tbody>
+      {% for it in items[:10] %}
+        <tr><td class="mono nowrap">{{ it.code or it.folder or '—' }}</td>
+            <td><div class="clamp">{{ it.fixture_type or '' }}{% if it.fixture_type and it.name %} — {% endif %}{{ (it.name or '')[:120] }}</div></td>
+            <td class="num">{{ it.qty if it.qty not in (none, '') else '—' }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% if items|length > 10 %}<p class="tiny muted">+{{ items|length - 10 }} more on the full page</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% set docs = files|selectattr('kind', 'in', ['pdf', 'docx', 'image', 'text', 'other'])|list %}
+  {% if docs %}
+  <section class="peek-sec">
+    <h3>Attachments <span class="count-chip">{{ docs|length }}</span></h3>
+    <ul class="file-mini">
+      {% for f in docs if f.effective_label != 'noise' %}{% if loop.index <= 8 %}
+      <li><span class="break">{{ f.name }}</span><span class="lbl lbl-{{ f.effective_label or 'unknown' }}">{{ f.effective_label|label_title }}</span></li>
+      {% endif %}{% endfor %}
+    </ul>
+    {% if noise_count %}<p class="tiny muted">+ {{ noise_count }} signature / logo image{{ 's' if noise_count != 1 }} ignored</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if deliveries %}
+  {% set ok = deliveries|selectattr('status', 'equalto', 'delivered')|list|length %}
+  <section class="peek-sec">
+    <h3>Dropbox</h3>
+    <p class="small">{{ ok }} of {{ deliveries|length }} files confirmed{% if run.output_path %} in <span class="mono break">{{ run.output_path }}</span>{% endif %}</p>
+    <div class="progress"><span style="width: {{ (100 * ok / deliveries|length)|round|int }}%"></span></div>
+  </section>
+  {% endif %}
+
+  <section class="peek-sec">
+    <h3>Latest events</h3>
+    <ul class="event-mini">
+      {% for e in (events|reverse|list)[:8] %}
+      <li class="ev-{{ e.level }}"><time datetime="{{ e.ts|iso }}" data-local data-format="time">{{ e.ts|fmt_time }}</time><span>{{ e.message }}</span></li>
+      {% else %}<li class="muted">No events yet.</li>{% endfor %}
+    </ul>
+  </section>
+</div>

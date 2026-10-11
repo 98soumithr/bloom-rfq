@@ -1,0 +1,23 @@
+<section id="live-now" class="card live-card" hx-get="{{ root }}/console/live" hx-trigger="every 5s" hx-swap="outerHTML">
+  <div class="card-head">
+    <h2><span class="live-dot{% if live %} on{% endif %}" aria-hidden="true"></span><span>Live now</span></h2>
+    <span class="muted small">{% if live %}{{ live|length }} email{{ 's' if live|length != 1 }} in the pipeline · updates every 5 s{% else %}Nothing running · new emails appear here within a minute{% endif %}</span>
+  </div>
+  {% if live %}
+  <ul class="live-list">
+    {% for it in live %}{% set r = it.row %}
+    <li class="live-item clickable" data-peek="{{ root }}/console/runs/{{ r.id }}/peek" tabindex="0" aria-label="Open {{ r.project_name or r.id }}">
+      <div class="live-main">
+        <span class="live-name">{{ r.project_name or r.subject or r.id }}</span>
+        <span class="tiny muted">{{ r.from_addr|display_name }} · received <time datetime="{{ r.received_at }}" data-local>{{ r.received_at|fmt_time }}</time></span>
+      </div>
+      <div class="live-progress">
+        <div class="live-stage">{% with badge = it.badge %}{% include "_badge.html" %}{% endwith %}</div>
+        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ it.pct }}"><span style="width: {{ it.pct }}%"></span></div>
+      </div>
+      <span class="live-open" aria-hidden="true">View <svg class="ico" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>

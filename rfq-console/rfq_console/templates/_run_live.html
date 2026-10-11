@@ -1,0 +1,51 @@
+<section id="live" class="card"{% if is_active %} hx-get="{{ root }}/console/runs/{{ run.id }}/live" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  <div class="card-head">
+    <h2>Pipeline</h2>
+    <div>{% with badge = badge %}{% include "_badge.html" %}{% endwith %}{% if run.safe_mode %} <span class="tag tag-warn">safe mode</span>{% endif %}</div>
+  </div>
+  <ol class="stepper" aria-label="Pipeline progress">
+    {% for st in STAGES %}{% set row = stage_rows.get(st) %}{% set sst = row.status if row else 'pending' %}
+    <li class="step s-{{ sst }}" title="{{ STAGE_TITLES[st] }}: {{ {'ok': 'done', 'skipped': 'skipped', 'failed': 'failed', 'running': 'running', 'waiting': 'waiting'}.get(sst, 'not reached') }}">
+      <span class="step-dot" aria-hidden="true">{% if sst == 'ok' %}<svg class="ico" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>{% elif sst == 'failed' %}<svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>{% elif sst == 'skipped' %}<svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>{% else %}{{ loop.index }}{% endif %}</span>
+      <span class="step-label">{{ STAGE_TITLES[st] }}</span>
+    </li>
+    {% endfor %}
+  </ol>
+  <details class="stage-details"{% if run.status in ('failed', 'waiting_disk', 'waiting_service') %} open{% endif %}>
+  <summary>Stage details and events</summary>
+  <table class="timeline">
+    <thead><tr><th>Stage</th><th>Result</th><th>Started</th><th>Duration</th><th>Details</th></tr></thead>
+    <tbody>
+    {% for st in STAGES %}{% set row = stage_rows.get(st) %}
+      <tr class="tl-{{ row.status if row else 'pending' }}">
+        <td class="tl-stage"><span class="tl-num">{{ loop.index }}</span>{{ STAGE_TITLES[st] }}</td>
+        <td>{% if row %}<span class="res res-{{ row.status }}">{{ {'ok': 'Done', 'skipped': 'Skipped', 'failed': 'Failed', 'running': 'Running', 'waiting': 'Waiting'}.get(row.status, row.status) }}</span>{% else %}<span class="res res-pending">Not reached</span>{% endif %}</td>
+        <td>{% if row and row.started_at %}<time datetime="{{ row.started_at|iso }}" data-local>{{ row.started_at|fmt_time }}</time>{% else %}—{% endif %}</td>
+        <td>{% if row and row.started_at and row.finished_at %}{{ (row.finished_at - row.started_at)|fmt_duration }}{% elif row and row.status == 'running' and row.started_at %}{{ (now - row.started_at)|fmt_duration }}…{% else %}—{% endif %}</td>
+        <td>
+          {% if row and row.summary %}<div>{{ row.summary }}</div>{% endif %}
+          {% if row and row.attempts and row.attempts > 1 %}<div class="tiny muted">attempt {{ row.attempts }}</div>{% endif %}
+          {% set evs = per_stage.get(st, []) %}
+          {% if evs %}
+          <details class="events"{% if row and row.status in ('failed', 'waiting') %} open{% endif %}>
+            <summary>{{ evs|length }} event{{ 's' if evs|length != 1 }}</summary>
+            <ul>
+            {% for e in evs %}
+              <li class="ev-{{ e.level }}"><time datetime="{{ e.ts|iso }}" data-local data-format="time">{{ e.ts|fmt_time }}</time> {{ e.message }}{% if e.duration_ms is not none %} <span class="muted">({{ (e.duration_ms / 1000)|fmt_duration }})</span>{% endif %}</li>
+            {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </details>
+  {% set other = per_stage.get('', []) %}
+  {% if other %}
+  <details class="events actions-log"><summary>{{ other|length }} action{{ 's' if other|length != 1 }} by users</summary>
+    <ul>{% for e in other %}<li><time datetime="{{ e.ts|iso }}" data-local>{{ e.ts|fmt_time }}</time> {{ e.message }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+</section>
