@@ -1,0 +1,30 @@
+# Secrets — never commit
+.env
+*.env
+!.env.example
+*.key
+*.pem
+credentials*.json
+token*.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime data (lives on the server, not in git)
+/data/
+runs/
+*.sqlite3
+*.db
+
+# OS / editor
+.DS_Store
+*.swp
+
+# macOS resource forks
+._*
+.DS_Store

@@ -93,6 +93,12 @@ FFE_TERMS = ["upholstery", "upholstered", "casegood", "casegoods", "fabric", "c.
              "credenza", "millwork", "bedding", "throw pillow", "wallcover", "flooring", "floor tile", "wall tile",
              "laminate", "leather", "vinyl", "solid surface", "quartz", "paint finish", "window treatment"]
 # Interior-design finish schedules key rows by dotted material codes: PT.1 paint, WC.2 wallcovering, FB.3 fabric...
+# 18 Oct 2026 (Four Seasons Chicago): the old cap of 20 silently dropped
+# fixtures on any schedule with more than 20 items, AND blinded
+# missing_codes(), which is built from this same list -- so nothing was
+# ever reported missing. Four Seasons had 18 and squeezed under by two.
+CODE_LIMIT = 200
+
 FINISH_CODE_RE = re.compile(r"\b([A-Z]{1,4})\.\d{1,3}\b")
 LIGHTING_FINISH_PREFIXES = {"L", "LT", "LTG", "LF", "LP", "LX", "EL"}
 LIGHTING_PREFIXES = {"LT", "LTG", "LF", "LP", "LX", "LS", "LI", "EL"}
@@ -259,7 +265,7 @@ def heuristic_classify(text: str, filename: str, pages: int | None = None) -> di
     ranked = score.most_common()
     if not ranked or ranked[0][1] < 3:
         return {"label": "unknown", "confidence": 0.4, "evidence": ["no strong signal for any label"],
-                "item_codes": codes[:20], "scores": dict(score)}
+                "item_codes": codes[:CODE_LIMIT], "scores": dict(score)}
     top_label, top = ranked[0]
     second = ranked[1][1] if len(ranked) > 1 else 0.0
     conf = 0.5 + 0.5 * (top - second) / top
@@ -267,7 +273,7 @@ def heuristic_classify(text: str, filename: str, pages: int | None = None) -> di
         conf *= 0.85
     conf = round(min(conf, 0.95), 2)
     return {"label": top_label, "confidence": conf, "evidence": evidence[top_label][:5] or ["keyword score"],
-            "item_codes": codes[:20], "scores": {k: round(v, 1) for k, v in score.items()}}
+            "item_codes": codes[:CODE_LIMIT], "scores": {k: round(v, 1) for k, v in score.items()}}
 
 
 # ------------------------------------------------------------------ Claude
@@ -287,7 +293,7 @@ IMPORTANT: a procurement company's RFQ package ("Request for Quote" cover, tag i
 - noise: logos, signatures, banners, blank or irrelevant pages.
 - unknown: none of the above fits or the content is unreadable.
 
-Rules: judge by content, not filename. If a document clearly shows a light fixture but you are unsure whether it is a spec sheet or a design packet, choose spec_sheet with a lower confidence rather than unknown. confidence reflects how sure you are (below 0.7 means a human should check). evidence: 1-5 short quotes or observations from the document. item_codes: fixture/item codes you see (max 20)."""
+Rules: judge by content, not filename. If a document clearly shows a light fixture but you are unsure whether it is a spec sheet or a design packet, choose spec_sheet with a lower confidence rather than unknown. confidence reflects how sure you are (below 0.7 means a human should check). evidence: 1-5 short quotes or observations from the document. item_codes: every fixture/item code you see (max 200)."""
 
 
 # A document with per-item specification pages is never skipped as a form/schedule/support table: real case
@@ -368,7 +374,7 @@ def llm_classify(ctx: RunContext, path: Path, name: str, text: str, kind: str, a
         raise LLMError("confidence is not a number")
     conf = max(0.0, min(1.0, conf))
     ev = [str(e)[:200] for e in (data.get("evidence") or [])][:5]
-    codes = [str(c)[:40] for c in (data.get("item_codes") or [])][:20]
+    codes = [str(c)[:40] for c in (data.get("item_codes") or [])][:CODE_LIMIT]
     return {"label": label, "confidence": round(conf, 2), "evidence": ev, "item_codes": codes}
 
 

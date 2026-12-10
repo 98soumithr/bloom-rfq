@@ -1,0 +1,18 @@
+# Names promoted to deterministic matching.
+#
+# The detector does NOT rely on this file - it removes identities it has never
+# seen. Adding reviewed names makes future runs deterministic, and is the right
+# place for the one case the detector deliberately will not guess: a bare proper
+# name standing in the body of a sheet.
+#
+# After a run, read <document>_learned.txt in the output directory and paste the
+# good entries here.
+#
+#   mfr:  a manufacturer / brand
+#   firm: a design, architecture or specifier firm
+#   keep: a phrase that must NEVER be removed
+#
+# Examples:
+# firm: Sims Patrick Studio
+# mfr: Visual Comfort
+# keep: Public Space

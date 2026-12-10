@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from ..clients.extraction import ExtractionClient, JobGone, NotAPdf, looks_like_oom, looks_like_restart
 from ..failures import StageFailure
 from .context import RunContext, elapsed_ms
-from .items import code_from_filename, match_code, normalize_code
+from .items import code_from_filename, match_code, normalize_code, printed_code
 from .jobs import PollBudget, poll_job
 from .unpack import safe_name
 
@@ -41,11 +41,11 @@ drawing_pages: the page numbers (1 = first image) that show a technical drawing,
 sketch or shop drawing of that item; [] when there is none (a plain photo or rendering is not a drawing).
 Rules: one entry per distinct item; two sizes/shapes of one design shown side by side are separate entries. name is
 2-5 words a factory would file it under ("Ring Chandelier", "Full Bull Silhouette"). Copy dimensions exactly as
-written, including sketch annotations (e.g. "tiers 66\" / 54\" / 30\" dia; 7'-6\" overall height"). code only if an
+written, including sketch annotations (e.g. "tiers 66\" / 54\" / 30\" dia; 7'-6\" overall height"). When a technical drawing, elevation or dimensioned sketch is present, read ALL of its dimensions, not just the overall size: capture every labeled component measurement (overall height/OAH, base diameter and height, body/stem length, shade height and diameter/width, canopy, arms, drop/length, glass, backplate) and write them into the one dimensions field, each labeled, separated by "; " (e.g. "OAH 32\"; base \u00d8 8\"; stem 18\"; shade 10\"H x 12\" dia; canopy \u00d8 5\""). The drawing is the authority for dimensions: when both a header/spec-line dimension and a dimensioned drawing exist for the same item, use the drawing's component dimensions (keep the header value only if the drawing does not give the overall size). Use the units exactly as drawn (inches, feet-inches, mm). Do not invent a dimension the drawing does not show. code only if an
 item code is printed on the page. fixture_type is a short noun (chandelier, pendant, sconce, backlit silhouette...).
 description is one line a factory would understand. Values come from the page; a value taken from the email (e.g.
 lamping "G9, backlit" stated in the email) is allowed only when the email clearly refers to this item, and then
-notes must say "per email". quantity only when printed on the page. Do not invent values. NEVER write names of
+notes must say "per email". quantity only when printed on the page, but read it from ANYWHERE on the page, not just the header or title block: a QTY / QUANTITY / COUNT / NO. column in a table, a per-item count written beside the item, a totals line at the bottom, or a schedule row all count. If the page shows a quantity for this item in more than one place and they agree, use it once; if they disagree, use the one in the item's own schedule/QTY row and put the other in notes. Do not invent values. NEVER write names of
 hotels, restaurants, clients, projects, designers, procurement companies, manufacturers/suppliers, people, addresses,
 phone numbers or websites (write "Custom Ring Chandelier", not "Otto's Custom Chandelier"): specification content
 only. Use {"fixtures": []} only if the document shows nothing to quote."""
@@ -93,7 +93,7 @@ def vision_fixtures(ctx: RunContext, doc: dict) -> dict | None:
         return None
     path = ctx.run_dir / doc["path"]
     try:
-        images = _render_pages(path, 4, s.llm_max_image_bytes)
+        images = _render_pages(path, 30, s.llm_max_image_bytes)
     except Exception as exc:  # noqa: BLE001 - an unrenderable PDF just means no fallback
         ctx.log(f"{doc['name']}: could not render pages for Claude ({exc})", stage="extract", level="warn")
         return None
@@ -106,7 +106,7 @@ def vision_fixtures(ctx: RunContext, doc: dict) -> dict | None:
               + (f"Text layer (may be partial):\n-----\n{text[:4000]}\n-----\n" if text.strip() else "No text layer.\n")
               + f"{len(images)} page image(s) attached.")
     try:
-        data = ask_json(s, VISION_SYSTEM, prompt, images, max_tokens=1500)
+        data = ask_json(s, VISION_SYSTEM, prompt, images, max_tokens=4000)
     except LLMError as exc:
         ctx.log(f"{doc['name']}: Claude could not read the page images ({exc})", stage="extract", level="warn")
         return None
@@ -116,11 +116,30 @@ def vision_fixtures(ctx: RunContext, doc: dict) -> dict | None:
             continue
         q = f.get("quantity")
         item = {k: str(f[k])[:400] for k in VISION_FIELDS if f.get(k) not in (None, "")}
-        item["code"] = normalize_code(str(f["code"])) if f.get("code") else None
+        item["code"] = printed_code(str(f["code"])) if f.get("code") else None
         item["quantity"] = int(q) if isinstance(q, (int, float)) and q > 0 else None
         item["drawing_pages"] = sorted({int(p) for p in f.get("drawing_pages") or []
                                         if isinstance(p, (int, float)) and 1 <= int(p) <= len(images)})
         fixtures.append(item)
+    # FIX (Roka Akor, 3 Dec 2026): two DISTINCT fixtures on different pages can carry the
+    # same printed code (e.g. LTG-5 twice). The downstream same-code merge would collapse
+    # them and silently drop one. Keep both: give the 2nd+ occurrence a -B/-C suffix so each
+    # becomes its own row and folder, and leave a note for the reviewer.
+    _seen_codes: dict[str, int] = {}
+    for _it in fixtures:
+        _c = _it.get("code")
+        if not _c:
+            continue
+        _k = re.sub(r"[^A-Za-z0-9]", "", str(_c)).upper()
+        _seen_codes[_k] = _seen_codes.get(_k, 0) + 1
+        if _seen_codes[_k] > 1:
+            _suffix = chr(ord("A") + _seen_codes[_k] - 1)  # 2nd -> B, 3rd -> C ...
+            _new = f"{_c}-{_suffix}"
+            _note = ((_it.get("notes") + "; ") if _it.get("notes") else "") + \
+                    f"shares printed code {_c} with another item on a different page; " \
+                    f"filed as {_new} to keep both - verify the code with the client"
+            _it["notes"] = _note[:400]
+            _it["code"] = _new
     if not fixtures:
         return {"fixtures": [], "image": None, "source_pdf": doc["path"]}
     image = None
@@ -304,7 +323,14 @@ def analyze_doc(ctx: RunContext, doc: dict, entry: dict) -> dict:
                        "issues": (validation.get("fixture_issues") or {}).get(code, []),
                        "grouping_suspect": "; ".join(suspect) or None})
     no_image = [f["fixture_id"] for f in fx_out if not f["item_image"]]
-    return {"fixture_count": len(fixtures), "codes": [f["fixture_id"] for f in fx_out], "fixtures": fx_out,
+    # How many fixtures each page yielded. A page that gave 4 on one run and 3 on the
+    # next is the signature of a silent loss, and without this nothing records it.
+    counts: dict[int, int] = {}
+    for f in fx_out:
+        for pg in f["pages"]:
+            counts[int(pg)] = counts.get(int(pg), 0) + 1
+    return {"fixture_count": len(fixtures), "page_counts": {str(k): counts[k] for k in sorted(counts)},
+            "page_source": "extraction", "codes": [f["fixture_id"] for f in fx_out], "fixtures": fx_out,
             "images": len(fixtures) - len(no_image), "no_image": no_image, "flags": flags,
             "pipeline_warnings": d0.get("pipeline_warnings") or [], "review_required": d0.get("review_required"),
             "review_json": review_rel}
@@ -324,10 +350,23 @@ def expected_codes(ctx: RunContext, docs: list[dict]) -> list[dict]:
     for q in body.get("quantities") or []:
         add(q.get("code"), "email body")
     for d in docs:
-        add(code_from_filename(d["name"]), f"file name {d['name']!r}")
+        # The PDF file name is an RFQ/project number ("RFQ FSOCR-0072..."),
+        # not a fixture item code; harvesting it polluted expected_codes and
+        # drove reconcile to rename real codes. Do not add it.
         f = files.get(d.get("file_id"))
         for c in json.loads((f["item_codes"] if f else None) or "[]"):
             add(c, f"text of {d['name']!r}")
+    # A document this run did not process can still be the only thing carrying the
+    # codes. BL686: a fixture schedule was skipped as undeliverable while holding
+    # every code in the job, so nothing was ever recorded as missing and 24 folders
+    # were named from prose instead. Expectations are cheap and carry no content
+    # into any delivered file, so take codes wherever the run found them.
+    processed = {d.get("file_id") for d in docs}
+    for f in files.values():
+        if f["id"] in processed or f["label"] == "noise":
+            continue
+        for c in json.loads(f["item_codes"] or "[]"):
+            add(c, f"text of {f['name']!r} ({(f['label'] or 'unclassified').replace('_', ' ')}, not processed)")
     return list(out.values())
 
 
@@ -377,7 +416,27 @@ def run(ctx: RunContext) -> dict:
             budget = PollBudget(poll_s=s.extraction_poll_s, queue_budget_s=s.extraction_queue_budget_s,
                                 run_budget_s=max(s.extraction_min_budget_s, s.extraction_per_page_s * pages)
                                 * ctx.budget_multiplier, grace_s=s.extraction_poll_grace_s)
-            final = extract_one(ctx, client, doc, entry, prog, project, budget)
+            try:
+                final = extract_one(ctx, client, doc, entry, prog, project, budget)
+            except StageFailure as _sf:
+                # One attachment that extraction could not turn into fixtures (a
+                # cover letter, a shop drawing, a prior quote, or a spec the
+                # service read as empty) must NOT abort the whole run: other
+                # attachments can still build a sheet. Record it, mark it failed
+                # in progress, and move on. The second pass below still runs the
+                # Claude vision fallback on it, and the run only fails if NOTHING
+                # anywhere produced a fixture. Real infrastructure failures
+                # (service_down, out_of_memory) are re-raised so the run can wait
+                # and retry rather than ship an incomplete quote.
+                if _sf.category not in ("weak_extraction",):
+                    raise
+                entry.update(status="failed", error=str(_sf.cause)[:300])
+                ctx.save_progress(PROGRESS, prog)
+                review_notes.append(f"{doc['name']}: {str(_sf.cause)[:200]}")
+                ctx.log(f"{doc['name']}: extraction produced no fixtures for this attachment; "
+                        "kept the run going for the other attachments", stage="extract",
+                        file_id=doc.get("file_id"), level="warn")
+                continue
             if final is None:
                 ctx.log(f"{doc['name']}: the extraction service says this is not a PDF; skipped", stage="extract",
                         file_id=doc.get("file_id"), level="warn")
@@ -417,9 +476,27 @@ def run(ctx: RunContext) -> dict:
                 a["fixture_count"] = len(vis["fixtures"])
                 a["codes"] = [f["code"] for f in vis["fixtures"] if f.get("code")]
                 a["images"] = len(vis["fixtures"]) if vis["image"] else 0
+                a["page_source"] = "vision"
+                vcounts: dict[int, int] = {}
+                for _f in vis["fixtures"]:
+                    for _pg in _f.get("drawing_pages") or []:
+                        vcounts[int(_pg)] = vcounts.get(int(_pg), 0) + 1
+                a["page_counts"] = {str(k): vcounts[k] for k in sorted(vcounts)}
                 a["flags"] = [f for f in a["flags"] if not f.startswith("no fixtures extracted")]
                 a["flags"].append(f"read by Claude from the page images ({len(vis['fixtures'])} fixture(s)); "
                                   "the extraction service found no coded fixtures")
+                # FIX (Roka Akor, 3 Dec 2026): guard against a short read. If the PDF
+                # has more pages than fixtures Claude returned, a page may have gone
+                # unread - surface it for human review instead of shipping silently.
+                try:
+                    import pypdfium2 as _pdfium
+                    _npages = len(_pdfium.PdfDocument(str(ctx.run_dir / doc["path"])))
+                except Exception:
+                    _npages = 0
+                if _npages and len(vis["fixtures"]) < _npages:
+                    a["flags"].append(
+                        f"read {len(vis['fixtures'])} fixture(s) from a {_npages}-page "
+                        f"document - fewer than its page count; verify no page was missed")
                 ctx.log(f"{doc['name']}: Claude read {len(vis['fixtures'])} fixture(s) from the page images: "
                         + "; ".join((f.get("description") or f.get("fixture_type") or "")[:80] for f in vis["fixtures"][:4]),
                         stage="extract", file_id=doc.get("file_id"))
@@ -430,6 +507,7 @@ def run(ctx: RunContext) -> dict:
                                "manifest": entry.get("manifest", []), **a}
         for f in a["flags"]:
             review_notes.append(f"{doc['name']}: {f}.")
+    renumber_self_named(ctx, results, [d["key"] for d in docs], roster)
     total = sum(r["fixture_count"] for r in results.values())
     if total == 0:
         raise StageFailure("weak_extraction",
@@ -445,8 +523,85 @@ def run(ctx: RunContext) -> dict:
     ctx.log(f"Extraction: {total} fixture(s) from {len(results)} document(s), {no_img} without a product image"
             + (f"; {len(missing)} expected code(s) missing" if missing else ""), stage="extract",
             level="warn" if missing else "info")
+    page_counts = {k: (r.get("page_counts") or {}) for k, r in results.items()}
+    ctx.log("Fixtures per page: " + ("; ".join(f"{results[k]['name']}: " + ", ".join(
+        f"p{pg}={n}" for pg, n in (page_counts.get(k) or {}).items()) for k in page_counts
+        if page_counts.get(k)) or "no page detail available"), stage="extract")
     return {"docs": results, "order": [d["key"] for d in docs], "fixture_total": total, "expected_codes": exp,
-            "missing_codes": missing, "review_notes": review_notes}
+            "missing_codes": missing, "page_counts": page_counts, "review_notes": review_notes}
+
+
+SELF_NAMED = re.compile(r"^UNSPEC-\d+$", re.I)
+
+
+def renumber_self_named(ctx: RunContext, results: dict, order: list, roster: list) -> None:
+    """Make the invented series unique across the run, in place.
+
+    The extraction engine numbers code-less fixtures per document, so every
+    document starts again at UNSPEC-001. Two documents in one run then carry two
+    different fixtures with the same name, and combine() merges them -- BL686 put
+    22 fixtures in and got 21 folders out, losing one attachment's fixture inside
+    another's.
+
+    Numbering continues across documents instead (doc 1: 001-019, doc 2: 020-022).
+    Order is the run's document order, then each fixture's position in its
+    document; both are stable for a given email, so repeat runs still agree.
+
+    Codes printed on the page are never touched.
+    """
+    n = 0
+    changed = []
+    for key in order:
+        r = results.get(key)
+        if not r:
+            continue
+        mapping: dict[str, str] = {}
+        for fx in r.get("fixtures") or []:
+            old = fx.get("fixture_id") or ""
+            if not SELF_NAMED.match(old):
+                continue
+            n += 1
+            new = f"UNSPEC-{n:03d}"
+            if new != old:
+                mapping[old] = new
+            fx["fixture_id"] = new
+        if not mapping:
+            # Still consumed numbers, so a later document continues from here.
+            continue
+        r["codes"] = [mapping.get(c, c) for c in (r.get("codes") or [])]
+        r["no_image"] = [mapping.get(c, c) for c in (r.get("no_image") or [])]
+        for vis_fx in ((r.get("vision") or {}).get("fixtures") or []):
+            code = vis_fx.get("code")
+            if code in mapping:
+                vis_fx["code"] = mapping[code]
+        # combine() takes its identities from the review JSON, not from this stage
+        # output, so the rename has to be applied there too or the two disagree and
+        # the document's fixtures are merged away under their old names.
+        rel = r.get("review_json")
+        if rel:
+            try:
+                rpath = ctx.run_dir / rel
+                review = json.loads(rpath.read_text(encoding="utf-8"))
+                ex = review.get("extraction") or {}
+                for fxd in ex.get("fixtures") or []:
+                    old_id = fxd.get("fixture_id")
+                    if old_id in mapping:
+                        fxd["fixture_id"] = mapping[old_id]
+                val = review.get("validation") or {}
+                issues = val.get("fixture_issues")
+                if isinstance(issues, dict):
+                    val["fixture_issues"] = {mapping.get(k, k): v for k, v in issues.items()}
+                rpath.write_text(json.dumps(review, indent=2, default=str), encoding="utf-8")
+            except Exception as exc:  # noqa: BLE001 - a rename is not worth failing the run for
+                ctx.log(f"{r.get('name')}: could not renumber the review file ({exc}); "
+                        "its fixtures keep the service's own numbering",
+                        stage="extract", level="warn")
+        changed.append(f"{r.get('name')}: " + ", ".join(f"{o}->{v}" for o, v in list(mapping.items())[:4])
+                       + ("" if len(mapping) <= 4 else f" (+{len(mapping) - 4} more)"))
+    if changed:
+        roster[:] = [c for key in order for c in ((results.get(key) or {}).get("codes") or [])]
+        ctx.log("Renumbered the self-assigned series so it is unique across the run - "
+                + "; ".join(changed), stage="extract")
 
 
 def summary_line(out: dict) -> str:

@@ -1,0 +1,64 @@
+{
+  "_comment": "Section 5 rules. Terms below are ONLY those confirmed from Bloom documents. Add real names as they are found in actual RFQs - do not pad this list with guesses, a padded list reads as configured when it is not.",
+  "use_claude": false,
+  "claude_model": "claude-sonnet-4-6",
+  "design_firms": [
+    "ANDERSON MILLER",
+    "ANDERSON/MILLER",
+    "ANDERSON",
+    "AML",
+    "DLR GROUP",
+    "DEZMOTIF"
+  ],
+  "manufacturers": [
+    "SONNEMAN LIGHTING",
+    "SONNEMAN",
+    "NUURA",
+    "CARPYEN",
+    "HERMAN MILLER",
+    "BOYD LIGHTING"
+  ],
+  "rep_name_labels": [
+    "REP",
+    "SALES REP",
+    "CONTACT",
+    "ATTN",
+    "PREPARED BY",
+    "SPECIFIED BY",
+    "AGENT",
+    "REPRESENTATIVE"
+  ],
+  "extra_terms": [],
+  "keep_terms": [
+    "HYATT",
+    "HYATT REGENCY",
+    "MARRIOTT",
+    "CASABLANCA",
+    "AC AUBURN",
+    "AMERISTAR",
+    "PUBLIC SPACE"
+  ],
+  "footer_band_pct": 0.9,
+  "footer_min_words": 2,
+  "render_dpi": 200,
+  "output_dpi": 150,
+  "jpeg_quality": 72,
+  "low_confidence_threshold": 55,
+  "box_padding_px": 4,
+  "fuzzy_ratio": 0.86,
+  "titleblock_band_pct": 0.88,
+  "header_band_pct": 0.095,
+  "redact_header_band": true,
+  "rotated_pass": true,
+  "blank_logo_images": true,
+  "logo_min_aspect": 2.0,
+  "logo_max_height_px": 200,
+  "_ambiguous_terms_note": "LUMENS deliberately excluded: it is also a unit. Terms that double as ordinary vocabulary must be left to the semantic pass, not listed here.",
+  "own_identity_terms": [
+    "BLOOM LIGHTING",
+    "BLOOM LIGHTING GROUP",
+    "BLOOM",
+    "FORT LAUDERDALE"
+  ],
+  "_own_identity_note": "Bloom's own name and address stay on the factory package. Everything else addressed goes."
+}

@@ -1,0 +1,500 @@
+"""Stage 7 — redact: ONE redactor job with every processed spec PDF of the email.
+
+* Inputs get unique, safe names (01_<stem>.pdf …): the multipart route overwrites duplicates.
+* Each PDF is opened first; unreadable ones are held out and flagged. No readable PDF -> fail.
+* Body-only RFQs: a one-page spec PDF per body item is generated here and redacted too.
+* Heavy packages (a PDF > 25 MB, > 60 pages in total, or a page > 40 MP) send `safe_mode=true`.
+  The live route ignores undeclared form fields, so this is harmless until the server uses it.
+* Poll every REDACTOR_POLL_S with budget max(REDACTOR_MIN_BUDGET_S, REDACTOR_PER_PAGE_S x pages)
+  once running (plus a queue allowance). "Unknown job" / "restarted" -> resubmit once.
+* Done: download factory, review, report, result; DELETE ?keep_result=false.
+* Hard fail when pages_in != pages sent, a not_verified flag says "Treat this file as NOT
+  redacted", or `errors` mentions ANTHROPIC_API_KEY. Everything else is delivered: the scorecard
+  and flags are informational (console + alert), never a hold.
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path, PurePosixPath
+
+from ..clients.extraction import looks_like_oom, looks_like_restart
+from ..clients.redactor import DOWNLOADS, RedactorClient
+from ..failures import StageFailure
+from .bodyspec import (folder_name_for, item_fields, jpeg_bytes, match_photos_by_vision, photo_belongs,
+                       render_spec_pdf, to_jpeg)
+from .context import RunContext, elapsed_ms
+from .jobs import PollBudget, poll_job
+from .project_name import dropbox_safe
+
+PROGRESS = "redact"
+NOT_REDACTED = "treat this file as not redacted"
+KEEP_ENTITY_TYPES = {"material_supplier"}  # the redactor keeps these on the page, so do we
+
+
+def _upload_name(i: int, name: str) -> str:
+    stem = PurePosixPath(name).stem
+    safe = "".join(c if (c.isalnum() or c in " ._-()") else "_" for c in stem).strip(" .") or "file"
+    return f"{i:02d}_{safe[:90]}.pdf"
+
+
+def open_pdf(path: Path) -> tuple[int, str | None]:
+    """(pages, problem). Opens with pdfium, the same check preflight uses; never raises."""
+    import pypdfium2 as pdfium
+
+    try:
+        pdf = pdfium.PdfDocument(str(path))
+    except Exception as exc:  # noqa: BLE001 - pdfium raises its own error types
+        msg = str(exc)
+        return 0, ("password-protected" if "password" in msg.lower() else f"cannot be opened ({msg[:120]})")
+    try:
+        n = len(pdf)
+    finally:
+        pdf.close()
+    return (n, None) if n > 0 else (0, "has no pages")
+
+
+def prepare_docs(ctx: RunContext) -> list[dict]:
+    """The documents that go into the one redaction job, in order."""
+    decision = ctx.load_output("decide") or {}
+    files = {f["id"]: f for f in ctx.db.run_files(ctx.run_id)}
+    docs: list[dict] = []
+    for fid in decision.get("process_files", []):
+        f = files.get(fid)
+        if not f:
+            continue
+        path = ctx.run_dir / f["rel_path"]
+        docs.append({"key": f"f{fid}", "source": "attachment", "file_id": fid, "name": f["name"],
+                     "path": f["rel_path"], "bytes": path.stat().st_size if path.exists() else 0,
+                     "max_mp": f["max_mp"] or 0.0})
+    if not docs:
+        docs = generate_body_docs(ctx)
+    for i, d in enumerate(docs, 1):
+        d["upload_name"] = _upload_name(i, d["name"])
+        pages, problem = open_pdf(ctx.run_dir / d["path"])
+        d.update(pages=pages, readable=problem is None, problem=problem)
+    return docs
+
+
+def generate_body_docs(ctx: RunContext) -> list[dict]:
+    body = ctx.load_output("analyze_body") or {}
+    fixtures = body.get("fixtures") or []
+    files = ctx.db.run_files(ctx.run_id)
+    gen_dir = ctx.run_dir / "generated"
+    docs = []
+    used: set[str] = set()
+    items = [item_fields(fx, i) for i, fx in enumerate(fixtures, 1)]
+    assign = assign_body_photos(ctx, files, items)
+    gen_dir.mkdir(parents=True, exist_ok=True)
+
+    def jpg(p: dict) -> str | None:
+        try:
+            return ctx.rel(to_jpeg(ctx.run_dir / p["rel_path"], gen_dir / f"photo_{p['id']}.jpg"))
+        except Exception as exc:  # noqa: BLE001 - a broken photo must not stop the run
+            ctx.log(f"Photo {p['name']!r} could not be converted ({exc}); not used", stage="redact", level="warn")
+            return None
+
+    ref_jpgs = [j for j in (jpg(p) for p in assign["reference"]) if j]
+    for i, fields in enumerate(items, 1):
+        folder = dropbox_safe(folder_name_for(fields, i), f"ITEM {i}")
+        n = 2
+        base = folder
+        while folder.upper() in used:
+            folder = f"{base} ({n})"
+            n += 1
+        used.add(folder.upper())
+        mine = assign["items"][i - 1]
+        jpgs = [j for j in (jpg(p) for p in mine) if j]
+        title = fields.get("code") or fields.get("name") or f"Item {i}"
+        pdf = render_spec_pdf(fields, title, gen_dir / f"item_{i:02d}.pdf",
+                              ctx.run_dir / jpgs[0] if jpgs else None)
+        docs.append({"key": f"g{i}", "source": "generated", "file_id": None, "name": f"{folder}.pdf",
+                     "path": ctx.rel(pdf), "bytes": pdf.stat().st_size, "max_mp": 0.0, "folder": folder,
+                     "item": fields, "photos": jpgs, "photo_names": [p["name"] for p in mine],
+                     "ref_photos": ref_jpgs, "photo_match": {p["name"]: assign["method"].get(p["id"]) for p in mine}})
+    if assign["reference"]:
+        ctx.log(f"{len(assign['reference'])} photo(s) could not be matched to one item; copied into every item "
+                "folder as REFERENCE: " + ", ".join(p["name"] for p in assign["reference"][:5]),
+                stage="redact", level="warn")
+    ctx.log(f"Body-only RFQ: generated {len(docs)} one-page spec PDF(s) from the email body", stage="redact")
+    return docs
+
+
+VISION_MAX_IMAGES = 12
+VISION_MIN_CONFIDENCE = 0.6
+
+
+def _label(f) -> str:
+    return (f["label_override"] or f["label"] or "").lower()
+
+
+def _is_image(f) -> bool:
+    return (f["kind"] or "") == "image" or (f["mime"] or "").startswith("image/")
+
+
+def body_photo_candidates(files: list) -> tuple[list, list]:
+    """Images worth showing the vision check in a body-only RFQ, as (labelled photos, other images).
+
+    Decision 3 Oct 2026 (Four Seasons): the classifier labelled the Bloom logo "photo" and the two real
+    lamp thumbnails (150x188, 86x152) "noise", so the "photo" label alone cannot be trusted. Every inline
+    image that could be a product picture is checked; tiny icons (under 60 px or 3 KB), long thin banners
+    and byte-identical repeats (the same signature in each quoted reply) are skipped."""
+    seen: set[str] = set()
+    labelled, others = [], []
+    for f in files:
+        if f["held"] or not f["rel_path"] or not _is_image(f):
+            continue
+        sha = f["sha256"] or f"id{f['id']}"
+        if sha in seen:
+            continue
+        w, h, size = f["width"] or 0, f["height"] or 0, f["size"] or 0
+        if _label(f) == "photo":
+            seen.add(sha)
+            labelled.append(f)
+            continue
+        if size < 3000 or (w and h and (min(w, h) < 60 or max(w, h) / min(w, h) > 4)):
+            continue
+        seen.add(sha)
+        others.append(f)
+    return labelled, others
+
+
+def assign_body_photos(ctx: RunContext, files: list, items: list[dict]) -> dict:
+    """Decision 3 Oct 2026 — which email image goes in which item folder for a body-only RFQ.
+
+    1. A file name that carries the item code.
+    2. A vision check of every candidate image (labelled photos and other reasonable inline images)
+       against the item names. A match goes to that item; an image the check says shows none of the
+       items (logo, signature, banner) is left out for good.
+    3. Only when the vision check could not run: labelled photos go to the only item, or in email order
+       when the counts are equal, or else become REFERENCE photos in every item folder. Unlabelled images
+       are not used without the vision check.
+    A labelled photo the check is unsure about (confidence < 0.6) becomes a REFERENCE photo."""
+    labelled, others = body_photo_candidates(files)
+    per_item: list[list] = [[] for _ in items]
+    method: dict[int, str] = {}
+    left = []
+    for p in labelled + others:
+        code_hit = next((i for i, f in enumerate(items) if f.get("code") and len(items) > 1
+                         and photo_belongs(p["name"], f, len(items))), None)
+        if code_hit is None:
+            left.append(p)
+        else:
+            per_item[code_hit].append(p)
+            method[p["id"]] = "name"
+    labelled_ids = {p["id"] for p in labelled}
+    verdicts = None
+    if left and items:
+        sample = []
+        for p in left[:VISION_MAX_IMAGES]:
+            try:
+                sample.append((p["id"], jpeg_bytes(ctx.run_dir / p["rel_path"])))
+            except Exception:  # noqa: BLE001 - unreadable image: not shown to the check
+                continue
+        verdicts = match_photos_by_vision(ctx.settings, sample, items) if sample else {}
+    reference = []
+    if verdicts is not None:
+        for p in left:
+            v = verdicts.get(p["id"])
+            if v and v["item"] >= 0 and v["confidence"] >= VISION_MIN_CONFIDENCE:
+                per_item[v["item"]].append(p)
+                method[p["id"]] = "vision"
+                ctx.log(f"Image {p['name']!r} ({v['what'] or 'no description'}) matched to "
+                        f"{items[v['item']].get('name')!r} by vision ({v['confidence']:.2f})", stage="redact")
+            elif v and v["item"] < 0:
+                if p["id"] in labelled_ids:
+                    ctx.log(f"Image {p['name']!r} was labelled a photo but the vision check says it shows none "
+                            f"of the items ({v['what'] or 'no description'}); not used", stage="redact", level="warn")
+            elif p["id"] in labelled_ids:
+                reference.append(p)
+        return {"items": per_item, "reference": reference, "method": method, "vision": True}
+    ctx.log("The vision check for email images could not run; only images labelled 'photo' are used",
+            stage="redact", level="warn")
+    left = [p for p in left if p["id"] in labelled_ids]
+    empty = [i for i, ps in enumerate(per_item) if not ps]
+    if left and len(items) == 1:
+        per_item[0].extend(left)
+        method.update({p["id"]: "only item" for p in left})
+    elif left and len(left) == len(empty):
+        for p, i in zip(left, empty):
+            per_item[i].append(p)
+            method[p["id"]] = "order"
+            ctx.log(f"Image {p['name']!r} matched to {items[i].get('name')!r} by email order", stage="redact")
+    else:
+        reference = left
+    return {"items": per_item, "reference": reference, "method": method, "vision": False}
+
+
+def heavy_package(docs: list[dict], s) -> list[str]:
+    reasons = []
+    for d in docs:
+        if d["bytes"] > s.safe_mode_bytes:
+            reasons.append(f"{d['name']} is {d['bytes'] / 1e6:,.0f} MB (> {s.safe_mode_bytes / 1e6:,.0f} MB)")
+        if (d.get("max_mp") or 0) > s.safe_mode_mp:
+            reasons.append(f"{d['name']} has a {d['max_mp']:,.0f} MP page (> {s.safe_mode_mp:,.0f} MP)")
+    total = sum(d["pages"] for d in docs)
+    if total > s.safe_mode_pages:
+        reasons.append(f"{total} pages in total (> {s.safe_mode_pages})")
+    return reasons
+
+
+def page_map(docs: list[dict]) -> list[dict]:
+    """Merged-document page ranges per input (the redactor merges in request order)."""
+    out, first = [], 1
+    for d in docs:
+        out.append({"key": d["key"], "name": d["name"], "first": first, "last": first + d["pages"] - 1})
+        first += d["pages"]
+    return out
+
+
+def annotate_flags(flags: list[dict], pmap: list[dict]) -> list[dict]:
+    out = []
+    for f in flags or []:
+        page = f.get("page") or 0
+        where = "whole package" if not page else next(
+            (f"{m['name']} p.{page - m['first'] + 1}" for m in pmap if m["first"] <= page <= m["last"]), f"page {page}")
+        out.append({**f, "where": where})
+    return out
+
+
+def failure_for(error: str, job_id: str) -> StageFailure:
+    e = (error or "").lower()
+    if "no readable pdf" in e:
+        return StageFailure("unreadable_input", f"The redaction service could not open any input: {error[:300]}",
+                            tried=[f"Ran redaction job {job_id}"])
+    if "decompressionbomb" in e:
+        return StageFailure("file_too_heavy", f"A page is too large for the redaction service: {error[:300]}",
+                            tried=[f"Ran redaction job {job_id}"])
+    if looks_like_oom(error):
+        return StageFailure("out_of_memory", f"The redaction service ran out of memory: {error[:300]}",
+                            tried=[f"Ran redaction job {job_id}"])
+    return StageFailure("configuration", f"Redaction job {job_id} failed: {error[:300]}",
+                        tried=[f"Ran redaction job {job_id}"],
+                        suggestion="Open the redaction service logs for the traceback, then 'Rerun from failed stage'.")
+
+
+def evaluate(result: dict, expected_pages: int, fatal_unverified: bool) -> tuple[StageFailure | None, list[str]]:
+    """The three hard-fail rules. Returns (failure or None, rules downgraded to informational)."""
+    downgraded: list[str] = []
+    pages_in = result.get("pages_in")
+    if pages_in != expected_pages:
+        return StageFailure(
+            "unreadable_input",
+            f"The redaction service read {pages_in} page(s) but {expected_pages} were sent: it silently dropped "
+            "at least one input file, so the factory PDF would be incomplete.",
+            tried=["Opened every PDF before sending", "Compared the page count the service reported with the pages sent"],
+            suggestion="Open the originals from the attachments table; resave or split the damaged file and forward "
+                       "it again, or 'Rerun from failed stage' to resubmit."), downgraded
+    unverified = [f for f in result.get("flags") or []
+                  if f.get("severity") == "not_verified" and NOT_REDACTED in str(f.get("detail", "")).lower()]
+    key_errors = [e for e in result.get("errors") or [] if "anthropic_api_key" in str(e).lower()]
+    problems = []
+    if unverified:
+        problems.append(f"the service says: “{unverified[0].get('detail')}”")
+    if key_errors:
+        problems.append(f"errors: “{key_errors[0]}”")
+    if problems and fatal_unverified:
+        return StageFailure(
+            "configuration",
+            "The redaction could not identify the parties in the document, so names may still be readable ("
+            + "; ".join(problems) + "). Nothing was delivered.",
+            tried=["Ran the redaction job to completion and checked its verification flags"],
+            suggestion="Set ANTHROPIC_API_KEY for the redaction service (and check the key is valid), restart it, "
+                       "then 'Rerun from failed stage' to redact again."), downgraded
+    if problems:
+        downgraded = [f"Hard-fail rule downgraded by REDACTOR_UNVERIFIED_IS_FATAL=false: {p}" for p in problems]
+    return None, downgraded
+
+
+def reset_retries(ctx: RunContext) -> None:
+    """A manual rerun gets a fresh restart allowance (job ids are kept, so the job is re-polled)."""
+    prog = ctx.load_progress(PROGRESS)
+    if prog and prog.get("job"):
+        prog["job"]["restarts"] = 0
+        ctx.save_progress(PROGRESS, prog)
+
+
+def run(ctx: RunContext) -> dict:
+    s = ctx.settings
+    decision = ctx.load_output("decide") or {}
+    project = decision["project"]["name"]
+    prog = ctx.load_progress(PROGRESS) or {}
+    if not prog.get("docs"):
+        prog = {"docs": prepare_docs(ctx), "job": {}}
+        ctx.save_progress(PROGRESS, prog)
+    docs = prog["docs"]
+    readable = [d for d in docs if d["readable"]]
+    held_out = [d for d in docs if not d["readable"]]
+    for d in held_out:
+        ctx.log(f"{d['name']}: held out of redaction — the PDF {d['problem']}", stage="redact",
+                file_id=d.get("file_id"), level="warn")
+    if not readable:
+        raise StageFailure("unreadable_input",
+                           "None of the spec PDFs could be opened: " + "; ".join(f"{d['name']} {d['problem']}" for d in held_out),
+                           tried=["Opened every PDF with pdfium before sending it to the redaction service"],
+                           file_id=held_out[0].get("file_id") if held_out else None)
+    expected = sum(d["pages"] for d in readable)
+    heavy = heavy_package(readable, s)
+    safe_mode = bool(heavy or ctx.safe_mode)
+    budget = PollBudget(poll_s=s.redactor_poll_s, queue_budget_s=s.redactor_queue_budget_s,
+                        run_budget_s=max(s.redactor_min_budget_s, s.redactor_per_page_s * expected) * ctx.budget_multiplier,
+                        grace_s=s.redactor_poll_grace_s)
+    job = prog.setdefault("job", {})
+    out_dir = ctx.run_dir / "redaction"
+    t0 = time.monotonic()
+
+    with RedactorClient(s.redactor_url) as rc:
+        if job.get("status") != "downloaded":
+            while True:
+                if not job.get("job_id") or job.get("status") in ("rejected", "failed"):
+                    restarts = job.get("restarts", 0)
+                    resp = rc.submit([(d["upload_name"], ctx.run_dir / d["path"]) for d in readable], project,
+                                     safe_mode=safe_mode)
+                    job.clear()
+                    job.update(job_id=resp["job_id"], status="submitted", submitted_at=time.time(),
+                               restarts=restarts, accepted=resp.get("files"), safe_mode=safe_mode)
+                    ctx.save_progress(PROGRESS, prog)
+                    sent = [d["upload_name"] for d in readable]
+                    if resp.get("files") and list(resp["files"]) != sent:
+                        ctx.log(f"The redaction service stored the files as {resp['files']} (sent {sent})",
+                                stage="redact", level="warn")
+                    ctx.log(f"Redaction job {job['job_id']} submitted: {len(readable)} PDF(s), {expected} page(s)"
+                            + (f", safe_mode requested ({'; '.join(heavy) or 'rerun in safe mode'})" if safe_mode else ""),
+                            stage="redact")
+                else:
+                    ctx.log(f"Resuming redaction job {job['job_id']} (re-polling)", stage="redact")
+
+                def on_status(st, _job=job):
+                    seen = (st.get("stage"), "running_since" in _job)
+                    if seen != _job.get("_seen"):
+                        _job["_seen"] = seen
+                        _job["stage"] = st.get("stage")
+                        ctx.save_progress(PROGRESS, prog)
+
+                final = poll_job(lambda: rc.status(job["job_id"]), budget, service="redaction",
+                                 job_id=job["job_id"], state=job, on_status=on_status)
+                status = final.get("status")
+                err = str(final.get("error") or "")
+                if status == "unknown" or (status == "failed" and looks_like_restart(err)):
+                    why = "no longer knows the job" if status == "unknown" else "restarted during the job"
+                    rc.delete(job["job_id"])
+                    if job.get("restarts", 0) < 1:
+                        job["restarts"] = job.get("restarts", 0) + 1
+                        job["status"] = "failed"
+                        ctx.save_progress(PROGRESS, prog)
+                        ctx.log(f"The redaction service {why} ({job['job_id']}); resubmitting once", stage="redact",
+                                level="warn")
+                        continue
+                    job["status"] = "failed"
+                    ctx.save_progress(PROGRESS, prog)
+                    raise StageFailure("out_of_memory",
+                                       f"The redaction service {why} twice while processing this package; that is "
+                                       "usually memory on very large pages.",
+                                       tried=["Resubmitted the redaction job once after the first restart"])
+                if status == "failed":
+                    rc.delete(job["job_id"])
+                    job["status"] = "failed"
+                    job["error"] = err[:400]
+                    ctx.save_progress(PROGRESS, prog)
+                    raise failure_for(err, job["job_id"])
+                break
+            files = {}
+            for which in DOWNLOADS:
+                dest = out_dir / {"factory": "factory.pdf", "review": "review.pdf", "report": "report.csv",
+                                  "result": "result.json"}[which]
+                size = rc.download(job["job_id"], which, dest)
+                files[which] = {"path": ctx.rel(dest), "bytes": size}
+            if files["factory"]["bytes"] == 0:
+                raise StageFailure("configuration", f"Redaction job {job['job_id']} returned an empty factory PDF.")
+            keep = {k: final.get(k) for k in ("pages_in", "pages_out", "pages_dropped", "boxes", "entities", "flags",
+                                               "flag_counts", "scorecard", "size_mb", "over_cap", "correction_rounds",
+                                               "claude", "errors", "timings_s", "policy_version", "needs_review")}
+            job.update(status="downloaded", files=files, result=keep, finished_at=time.time(),
+                       deleted=rc.delete(job["job_id"]))
+            ctx.save_progress(PROGRESS, prog)
+            ctx.log(f"Redaction job {job['job_id']} done: {keep.get('pages_out')}/{keep.get('pages_in')} page(s) out, "
+                    f"{keep.get('boxes')} removal(s); files downloaded, job "
+                    + ("deleted on the service" if job["deleted"] else "NOT deleted (retried at clean-up)"),
+                    stage="redact", duration_ms=elapsed_ms(t0))
+        else:
+            ctx.log(f"Redaction job {job['job_id']} already downloaded — reused", stage="redact")
+
+    result = job["result"]
+    failure, downgraded = evaluate(result, expected, s.redactor_unverified_is_fatal)
+    if failure:
+        job["status"] = "rejected"  # a rerun resubmits instead of re-reading this result
+        ctx.save_progress(PROGRESS, prog)
+        raise failure
+    for note in downgraded:
+        ctx.log(note, stage="redact", level="warn")
+    pmap = page_map(readable)
+    entities = [e for e in result.get("entities") or [] if isinstance(e, dict)]
+    review_notes = []
+    if held_out:
+        review_notes.append("Held out of redaction and extraction (unreadable): "
+                            + ", ".join(f"{d['name']} ({d['problem']})" for d in held_out) + ".")
+    files = dict(job["files"])
+    factory_pages = factory_page_count(ctx.run_dir / files["factory"]["path"]) if files.get("factory") else 0
+    if not factory_pages:
+        # Decision 4 Oct 2026: never deliver an empty or unreadable FACTORY PDF (MonteCedro shipped a 0-page file).
+        dropped = ", ".join(f"p{d.get('page')} {d.get('type')}" for d in (result.get("pages_dropped") or [])[:12])
+        why = (f"the redactor dropped every page ({dropped})" if dropped and not result.get("pages_out")
+               else "the file could not be opened or has no pages")
+        review_notes.append(f"FACTORY PDF NOT DELIVERED: {why}. The factory folder has the sheet only — check the "
+                            "documents before sending anything to the factory.")
+        ctx.log(f"Factory PDF has no pages ({why}); it will not be delivered", stage="redact", level="warn")
+        files.pop("factory", None)
+    return {
+        "docs": docs,
+        "held_out": [d["key"] for d in held_out],
+        "body_only": all(d["source"] == "generated" for d in docs),
+        "job_id": job["job_id"],
+        "attempts": job.get("restarts", 0) + 1,
+        "deleted": job.get("deleted"),
+        "expected_pages": expected,
+        "safe_mode": safe_mode,
+        "safe_mode_reasons": heavy or (["rerun in safe mode"] if safe_mode else []),
+        "files": files,
+        "factory_pages": factory_pages,
+        "pages_in": result.get("pages_in"),
+        "pages_out": result.get("pages_out"),
+        "pages_dropped": result.get("pages_dropped") or [],
+        "boxes": result.get("boxes"),
+        "scorecard": result.get("scorecard") or {},
+        "flag_counts": result.get("flag_counts") or {},
+        "flags": annotate_flags(result.get("flags"), pmap),
+        "entities": entities,
+        "scrub_entities": [e for e in entities if e.get("type") not in KEEP_ENTITY_TYPES],
+        "needs_review": result.get("needs_review"),
+        "over_cap": result.get("over_cap"),
+        "size_mb": result.get("size_mb"),
+        "errors": result.get("errors") or [],
+        "claude": result.get("claude") or {},
+        "policy_version": result.get("policy_version"),
+        "page_map": pmap,
+        "downgraded": downgraded,
+        "review_notes": review_notes,
+    }
+
+
+def factory_page_count(path) -> int:
+    """Pages in the factory PDF; 0 when it is missing, empty or unreadable."""
+    import pypdfium2 as pdfium
+
+    try:
+        if not path.exists() or path.stat().st_size == 0:
+            return 0
+        pdf = pdfium.PdfDocument(str(path))
+        try:
+            return len(pdf)
+        finally:
+            pdf.close()
+    except Exception:  # noqa: BLE001 - unreadable counts as empty
+        return 0
+
+
+def summary_line(out: dict) -> str:
+    sc = out.get("scorecard") or {}
+    fc = out.get("flag_counts") or {}
+    flags = sum(v for k, v in fc.items() if k != "info")
+    return (f"{out.get('pages_out')}/{out.get('pages_in')} page(s), {out.get('boxes') or 0} removal(s), "
+            f"{sc.get('leaks', 0)} leak / {sc.get('wrongly_removed', 0)} over-redaction, {flags} flag(s) (informational)")

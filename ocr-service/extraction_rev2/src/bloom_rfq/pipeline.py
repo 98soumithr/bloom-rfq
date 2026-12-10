@@ -263,6 +263,13 @@ _rules_extract = extract
 
 def extract(pdf_path, work_dir, config=None, **kwargs):  # noqa: F811
     import os
+    # A schedule that arrived as a spreadsheet. Dispatched on suffix ahead of
+    # the REV2_EXTRACTOR switch: there are no page renders in a workbook, so
+    # the vision backend has nothing to read either. See xlsx_ingest.py.
+    from pathlib import Path as _Path
+    if _Path(str(pdf_path)).suffix.lower() in {".xlsx", ".xlsm"}:
+        from bloom_rfq.xlsx_ingest import extract_xlsx
+        return extract_xlsx(pdf_path, work_dir, config=config)
     mode = os.environ.get("REV2_EXTRACTOR", "rules").lower()
     if mode == "vision":
         from bloom_rfq.vision_extract import extract as _vision_extract

@@ -21,6 +21,99 @@ STATUS_WORDS = {
 }
 
 
+# How long a file-share link usually lasts. Only providers with a published,
+# predictable window belong here; anything else gets the generic warning instead
+# of a date we would be guessing at.
+LINK_EXPIRY_DAYS = {"WeTransfer": 7, "Hightail": 14}
+
+
+def recipients(settings: Settings) -> str:
+    """Everyone on the trigger list, as one To: header.
+
+    Falls back to ALERT_EMAIL only when the list is empty, so a misconfiguration
+    is visible rather than silently sending to nobody.
+    """
+    addrs = [a for a in (settings.alert_recipients or []) if a and "@" in a]
+    return ", ".join(dict.fromkeys(addrs)) or settings.alert_email
+
+
+def cc_recipients(settings: Settings) -> str:
+    """Everyone to CC on the completion alert (e.g. Jordan), as one Cc: header."""
+    addrs = [a for a in (getattr(settings, "alert_cc", None) or []) if a and "@" in a]
+    return ", ".join(dict.fromkeys(addrs))
+
+
+def _clean_url(url: str) -> str:
+    # Body text often ends a URL with markdown or sentence punctuation; a stray
+    # trailing * would hand Bloom a broken link.
+    return str(url or "").rstrip("*.,;:)]}'\"")
+
+
+def _tidy_urls(text: str) -> str:
+    """Strip markdown/sentence punctuation off URLs inside a sentence.
+
+    The stored reason is built from body text, where a URL often ends up with a
+    trailing * or ) attached. Harmless in a log, but this sentence goes to Bloom
+    and they will click it.
+    """
+    import re
+    # Only the markdown asterisk. Stripping brackets or full stops as well ate
+    # the sentence's own punctuation and broke the line.
+    return re.sub(r"(https?://[^\s)\]]*?)\*+", r"\1", str(text or ""))
+
+
+def _expiry_note(received_at, days: int) -> str:
+    if not days or not received_at:
+        return ""
+    from datetime import datetime, timedelta
+    try:
+        base = datetime.fromisoformat(str(received_at).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    gone = (base + timedelta(days=days)).strftime("%d %b %Y")
+    return ("  Note: links like these usually stop working about %d days after the "
+            "email was sent - for this one, around %s. Worth collecting early."
+            % (days, gone))
+
+
+def action_lines(settings: Settings, db: Database, run_id: str) -> list[str]:
+    """For a skipped RFQ: what to do, which links to collect, and how long they last.
+
+    Built only from what analyze_body already captured. The expiry is the
+    provider's usual window applied to this email's own date, and is worded as
+    approximate: a provider can change it and a sender can delete files early.
+    """
+    from .context import RunContext
+
+    run = db.get_run(run_id)
+    if run is None or run["status"] != "skipped":
+        return []
+    body = (RunContext(settings, db, run_id).load_output("analyze_body") or {})
+    shares, seen = [], set()
+    for link in body.get("links") or []:
+        if not link.get("file_share"):
+            continue
+        url = _clean_url(link.get("url"))
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        shares.append((url, link.get("provider") or "File share"))
+    if not shares:
+        return []
+    lines = ["What to do:",
+             "  Download the files from the link(s) below and forward them to this",
+             "  mailbox as attachments. The RFQ is then processed automatically.",
+             "",
+             "Spec links:"]
+    for url, prov in shares[:6]:
+        lines.append("  - %s: %s" % (prov, url))
+    days = max((LINK_EXPIRY_DAYS.get(p, 0) for _u, p in shares), default=0)
+    note = _expiry_note(run["received_at"], days)
+    lines += ["", note or ("  Note: these links stop working once the sender removes "
+                           "the files, so it is worth collecting them promptly."), ""]
+    return lines
+
+
 def console_url(settings: Settings, run_id: str) -> str:
     return f"{settings.console_base_url}{settings.root_path}/console/runs/{run_id}"
 
@@ -47,8 +140,38 @@ def build_alert(settings: Settings, db: Database, run_id: str) -> tuple[str, str
         f"Received: {run['received_at']}",
         "",
     ]
+    # Rolled-up headline (Working Doc): fixtures, documents, and any flag counts.
+    try:
+        from .context import RunContext as _RC
+        _ctx = _RC(settings, db, run_id)
+        _com = _ctx.load_output("combine") or {}
+        _ext = _ctx.load_output("extract") or {}
+        _red = _ctx.load_output("redact") or {}
+        _n_items = len(_com.get("items", []) or [])
+        _docs = (_ext.get("docs") or {}) if isinstance(_ext, dict) else {}
+        _n_docs = len(_docs)
+        _n_fix = sum(int(d.get("fixture_count", 0) or 0) for d in _docs.values()) or _n_items
+        _notes = loads(run["review_notes"], []) or []
+        _red_flags = len([f for f in (_red.get("flags") or []) if f.get("severity") != "info"])
+        if _n_fix or _n_docs or _n_items:
+            _head = f"Summary: {_n_fix} fixture(s)"
+            if _n_docs:
+                _head += f" from {_n_docs} document(s)"
+            if _n_items:
+                _head += f"; {_n_items} row(s) on the factory sheet"
+            _extra = []
+            if _notes:
+                _extra.append(f"{len(_notes)} review flag(s)")
+            if _red_flags:
+                _extra.append(f"{_red_flags} redaction flag(s)")
+            if _extra:
+                _head += " (" + ", ".join(_extra) + ")"
+            lines += [_head, ""]
+    except Exception:
+        pass
     if run["reason"]:
-        lines += ["What happened:", f"  {run['reason']}", ""]
+        lines += ["What happened:", f"  {_tidy_urls(run['reason'])}", ""]
+    lines += action_lines(settings, db, run_id)
     if failure:
         lines += [
             f"Problem ({failure.get('category')}): {failure.get('cause')}",
@@ -73,7 +196,8 @@ def build_alert(settings: Settings, db: Database, run_id: str) -> tuple[str, str
         lines.append("")
     if run["output_path"] and run["status"] in ("done", "done_review"):
         lines += [f"Dropbox folder: {run['output_path']}", ""]
-    lines.append(f"Console: {console_url(settings, run_id)}")
+    # Deliberately no console link: these emails must stand on their own for
+    # Bloom's team, who must not depend on our console in production.
     return subject, "\n".join(lines)
 
 
@@ -125,10 +249,12 @@ def pipeline_lines(settings: Settings, db: Database, run_id: str) -> list[str]:
     return lines + [""]
 
 
-def send_smtp(settings: Settings, to_addr: str, subject: str, body: str, html_body: str | None = None) -> None:
+def send_smtp(settings: Settings, to_addr: str, subject: str, body: str, html_body: str | None = None, cc_addr: str = "") -> None:
     msg = EmailMessage()
     msg["From"] = settings.smtp_from or settings.smtp_user
     msg["To"] = to_addr
+    if cc_addr:
+        msg["Cc"] = cc_addr
     msg["Subject"] = subject
     msg["Auto-Submitted"] = "auto-generated"   # RFC 3834; also how intake recognises it if it comes back
     msg["X-RFQ-Console"] = "alert"
@@ -144,21 +270,26 @@ def send_smtp(settings: Settings, to_addr: str, subject: str, body: str, html_bo
 
 
 def enqueue_alert(settings: Settings, db: Database, run_id: str) -> int:
-    subject, body = build_alert(settings, db, run_id)
     run = db.get_run(run_id)
+    if run is not None and "shadow" in run.keys() and run["shadow"]:
+        # A comparison run never emails anyone.
+        return 0
+    subject, body = build_alert(settings, db, run_id)
     html_body = body_html(subject, body, console_url(settings, run_id), STATUS_WORDS.get(run["status"], run["status"]))
+    to = recipients(settings)
+    cc = cc_recipients(settings)
     nid = db.execute(
-        "INSERT INTO notifications (run_id, created_at, to_addr, subject, body, status, html) "
-        "VALUES (?,?,?,?,?, 'pending', ?)",
-        (run_id, time.time(), settings.alert_email, subject, body, html_body),
+        "INSERT INTO notifications (run_id, created_at, to_addr, cc_addr, subject, body, status, html) "
+        "VALUES (?,?,?,?,?,?, 'pending', ?)",
+        (run_id, time.time(), to, cc, subject, body, html_body),
     )
     if settings.smtp_enabled:
         try:
-            send_smtp(settings, settings.alert_email, subject, body, html_body)
+            send_smtp(settings, to, subject, body, html_body, cc_addr=cc)
             db.update("notifications", nid, status="sent", channel="smtp", sent_at=time.time())
         except Exception as exc:  # leave it pending so n8n can still deliver it
             db.update("notifications", nid, error=f"SMTP failed: {exc}"[:500])
-    db.add_event(run_id, f"Alert queued to {settings.alert_email}: {subject}", stage="notify")
+    db.add_event(run_id, f"Alert queued to {to}" + (f" cc {cc}" if cc else "") + f": {subject}", stage="notify")
     return nid
 
 
@@ -181,7 +312,8 @@ def pending(db: Database, limit: int = 50, settings: Settings | None = None) -> 
 
 
 def to_json(settings: Settings, row: dict) -> dict:
-    return {"id": row["id"], "run_id": row["run_id"], "to": row["to_addr"], "subject": row["subject"],
+    return {"id": row["id"], "run_id": row["run_id"], "to": row["to_addr"],
+            "cc": (row["cc_addr"] if "cc_addr" in row.keys() else None) or None, "subject": row["subject"],
             "body": row["body"], "html": row.get("html") or None, "console_url": console_url(settings, row["run_id"])}
 
 
@@ -217,7 +349,6 @@ def body_html(subject: str, body: str, url: str, status: str) -> str:
             out.append(f'<div style="padding-left:{12 if line.startswith(" ") else 0}px">{html.escape(stripped)}</div>')
     if in_list:
         out.append("</ul>")
-    out.append(f'<p style="margin-top:16px"><a href="{html.escape(url)}" style="background:#28588a;color:#fff;'
-               f'padding:7px 14px;border-radius:6px;text-decoration:none">Open in the RFQ console</a></p></div>')
+    out.append("</div>")      # no console button, for the same reason
     return "\n".join(out)
 

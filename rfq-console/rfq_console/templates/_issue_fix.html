@@ -1,0 +1,95 @@
+{#- One proposal. Refreshes itself only while it is still thinking. -#}
+<div class="card fix fix-{{ fix.status }}"
+     {% if fix.status == 'working' %}hx-get="{{ root }}/console/issues/{{ issue_id }}/fix/{{ fix.id }}"
+     hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+
+  {% if fix.status == 'working' %}
+  <div class="card-head"><h2>Reading the report</h2></div>
+  <div class="card-body">
+    <p class="muted">Looking at the screenshots, what the pipeline recorded for this email, and the
+      code most likely responsible. This usually takes half a minute.</p>
+  </div>
+
+  {% elif fix.status == 'error' %}
+  <div class="card-head"><h2>It could not finish</h2>
+    <span class="muted small">{{ fix.took_s }}s</span></div>
+  <div class="card-body">
+    <p class="issue-said">{{ fix.error }}</p>
+    <p class="muted small">Nothing was changed. Try again, or hand it to a developer.</p>
+  </div>
+
+  {% else %}
+  <div class="card-head">
+    <h2>What it thinks went wrong</h2>
+    <span class="muted small">
+      <span class="conf conf-{{ fix.confidence }}">{{ fix.confidence or 'unknown' }} confidence</span>
+      &middot; {{ fix.model }} &middot; {{ fix.took_s }}s
+      &middot; read {{ fix.shots_read }} screenshot(s) and {{ fix.files_read|length }} source file(s)
+    </span>
+  </div>
+  <div class="card-body">
+    {% if fix.understood %}
+    <p class="fix-understood"><strong>Your report, as it read it:</strong> {{ fix.understood }}</p>
+    {% endif %}
+    {% if fix.diagnosis %}<p class="issue-said">{{ fix.diagnosis }}</p>{% endif %}
+
+    {% if fix.evidence %}
+    <h3 class="sub">What it based that on</h3>
+    <ul class="notes-list">{% for e in fix.evidence %}<li>{{ e }}</li>{% endfor %}</ul>
+    {% endif %}
+
+    {% if fix.confidence == 'low' or fix.needs_more %}
+    <div class="warn-box">
+      <strong>Not sure enough to be trusted.</strong>
+      {% if fix.needs_more %} It needs: {{ fix.needs_more }}{% endif %}
+    </div>
+    {% endif %}
+
+    {% if fix.summary %}
+    <h3 class="sub">The change it suggests</h3>
+    <p class="fix-summary">{{ fix.summary }}</p>
+    {% if fix.risk %}<p class="muted small"><strong>What to watch:</strong> {{ fix.risk }}</p>{% endif %}
+    {% endif %}
+
+    {% if fix.checks %}
+    <div class="checks">
+      {% for c in fix.checks %}
+      <div class="chk {% if c.ok %}chk-ok{% else %}chk-bad{% endif %}">
+        <div class="chk-head">
+          <span class="mono">{{ c.file }}</span>
+          {% if c.ok %}<span class="st-tag st-fixed">applies cleanly and compiles</span>
+          {% else %}<span class="st-tag st-open">cannot be applied</span>{% endif %}
+        </div>
+        {% if c.why %}<div class="tiny muted">{{ c.why }}</div>{% endif %}
+        {% if c.ok %}
+          <div class="tiny muted">{{ c.lines }}</div>
+          <details class="diff"><summary>see the change</summary>
+            <div class="diff-side"><div class="diff-label">replace this</div><pre>{{ c.find }}</pre></div>
+            <div class="diff-side"><div class="diff-label">with this</div><pre>{{ c.replace }}</pre></div>
+          </details>
+        {% else %}
+          <div class="chk-problem">{{ c.problem }}</div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% elif fix.status == 'ready' %}
+    <div class="warn-box">It did not propose a code change &mdash; either the fix is in the redactor
+      or the extraction service, which run in a different container, or it is not confident enough.
+      Read the diagnosis above.</div>
+    {% endif %}
+
+    <div class="fix-foot">
+      {% if fix.appliable %}
+      <a class="btn" href="{{ root }}/console/issues/{{ issue_id }}/fix/{{ fix.id }}/patch.txt"
+         target="_blank" rel="noopener">Open the change as text</a>
+      <span class="muted small">Verified that it applies in exactly one place and that the file
+        still compiles afterwards. That is not the same as verified correct &mdash; a developer
+        applies it, then re-runs this email to prove it.</span>
+      {% else %}
+      <span class="muted small">Nothing here is ready to apply.</span>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+</div>

@@ -9,6 +9,11 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from .contract import COLUMNS
+
+# Quantity's position in the review workbook, derived rather than hard-coded:
+# the old literal 15 silently pointed at a different column whenever the
+# contract was reordered.
+QTY_COL = next(index for index, column in enumerate(COLUMNS, 1) if column.key == "quantity")
 from .schema import ExtractionResult, FixtureRecord, Status
 
 
@@ -35,7 +40,7 @@ def write_review_workbook(result: ExtractionResult, validation: dict[str, object
     path.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
     items = wb.active
-    items.title = "ITEMS - 20 FIELDS"
+    items.title = f"ITEMS - {len(COLUMNS)} FIELDS"
     headers = [column.header for column in COLUMNS]
     items.append(headers)
     for cell in items[1]:
@@ -57,14 +62,14 @@ def write_review_workbook(result: ExtractionResult, validation: dict[str, object
         if quantity.value is not None and _uses_lamp_quantity_fallback(fixture):
             # Keep an actual number for formulas/sorting while displaying the
             # source meaning requested by the user.
-            items.cell(row, 15).number_format = '"LAMP QUANTITY "0'
+            items.cell(row, QTY_COL).number_format = '"LAMP QUANTITY "0'
         if quantity.evidence and quantity.warnings:
             evidence = quantity.evidence[0]
             comment_text = (
                 f"Page {evidence.page} - {evidence.raw or quantity.raw}\n"
                 f"Warning: {' | '.join(quantity.warnings)}"
             )
-            items.cell(row, 15).comment = Comment(comment_text, "Bloom RFQ")
+            items.cell(row, QTY_COL).comment = Comment(comment_text, "Bloom RFQ")
         estimated_lines = 1
         for column, value in zip(COLUMNS, values):
             if isinstance(value, str) and value:

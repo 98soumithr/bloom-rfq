@@ -1,0 +1,33 @@
+from fastapi import FastAPI, UploadFile
+from PIL import Image
+import pytesseract
+import io
+
+app = FastAPI()
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+@app.post("/ocr")
+async def ocr(file: UploadFile):
+    data = await file.read()
+    name = (file.filename or "").lower()
+
+    if name.endswith(".pdf"):
+        from pdf2image import convert_from_bytes
+        pages = convert_from_bytes(data)
+        text = "\n\n".join(
+            pytesseract.image_to_string(p, lang="eng+fra") for p in pages
+        )
+        page_count = len(pages)
+    else:
+        img = Image.open(io.BytesIO(data))
+        text = pytesseract.image_to_string(img, lang="eng+fra")
+        page_count = 1
+
+    return {
+        "filename": file.filename,
+        "pages": page_count,
+        "text": text,
+    }

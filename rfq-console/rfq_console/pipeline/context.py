@@ -42,6 +42,9 @@ class RunContext:
     outputs: dict[str, Any] = field(default_factory=dict)
     safe_mode: bool = False
     budget_multiplier: float = 1.0
+    # A comparison run. Its output goes to /DEMO/SHADOW and it touches
+    # neither the master quote sheet nor the alert queue.
+    shadow: bool = False
 
     @property
     def run_dir(self) -> Path:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+
+from . import hyphenless
 from .schema import PageData
 
 
@@ -19,7 +21,30 @@ CODE_PATTERNS = (
 TYPE_SUFFIX_TAGS = ("LT", "LF", "LP", "SC", "WL", "TL", "FL", "PL", "CH", "FX")
 
 
-NOISE_PREFIXES = {"UL", "ETL", "SKU", "MODEL", "PROJECT", "DATE", "REV", "DWG", "SHEET"}
+NOISE_PREFIXES = {"UL", "ETL", "SKU", "MODEL", "PROJECT", "DATE", "REV", "DWG", "SHEET",
+                  # standards bodies and rating systems: never an item
+                  "ISO", "ANSI", "ASTM", "IEC", "NEMA", "NRTL", "IES", "SAE",
+                  "IP", "AWG", "RAL", "CRI", "CCT",
+                  # document references
+                  "RFI", "ASI", "DTL", "ADDENDUM", "SECTION"}
+
+# A measured value or rating that happens to share a fixture code's shape.
+MEASURED_VALUE = re.compile(r"^(?:CRI|IP|AWG|RAL|CCT)[-\s]?\d+$|^\d+K[-\s]?\d*K?$", re.I)
+
+# What a code-shaped token sits UNDER decides whether it is an item.
+# "E-910" is a real Four Seasons fixture; "E-001" printed under SHEET: is a
+# drawing reference. Shape cannot separate them, so only the preceding label
+# is used -- and it is used only to REJECT, never to accept. Measured over 11
+# real RFQs this removes 4 codes, all 4 verified non-fixtures in the source:
+# MR-906 / MF-901 / MR-925 are "Material Reference" and "Material Finish"
+# codes each printed after "Refer to", and CA-902 is "Refer to Spec Sheet
+# CA-902 | Upper and Lower King Headboard Panels", a headboard.
+NOT_AN_ITEM_CONTEXT = re.compile(
+    r"(?i)\b(?:DRAWING|DWG|SHEET|DETAIL|SECTION|REFERENCE|REFER\s+TO|SEE|PER|"
+    r"COORDINATED?\s+WITH|COORDINATE\s+WITH|MATCH(?:ES|ING)?|"
+    r"ASTM|ANSI|ISO|IEC|NEMA|UL|CSA|ETL|STANDARD|RATED|RATING|CERTIFICATION|"
+    r"REVISION|ADDENDUM|RFI|SUBMITTAL)"
+    r"(?:\s+(?:NO\.?|NUMBER|#|TYPE))?\s*[:#.\-]?\s*$")
 PRINTED_ITEM_PATTERN = re.compile(
     r"(?i)(?:ITEM\s*(?:NUMBER|NO\.?|#)|SPEC(?:IFICATION)?\s*(?:NUMBER|NO\.?|#)|FIXTURE\s*(?:TAG|TYPE))\s*[:#-]?\s*([A-Z0-9][A-Z0-9._/-]{2,40})"
 )
@@ -42,6 +67,11 @@ def find_codes(text: str) -> list[str]:
             prefix = re.split(r"[- /\d]", value, maxsplit=1)[0]
             if prefix in NOISE_PREFIXES:
                 continue
+            if MEASURED_VALUE.match(value):
+                continue
+            # What the token sits under decides it, not what it looks like.
+            if NOT_AN_ITEM_CONTEXT.search(text[max(0, match.start() - 40):match.start()]):
+                continue
             if any(existing.endswith('-' + value) for existing in hits):
                 continue
             if value not in hits:
@@ -60,9 +90,66 @@ def _near_label(text: str, code: str) -> bool:
     )
 
 
+_ITEM_CODE_SHAPE = re.compile(
+    r"\b([A-Z]{1,4}[0-9]{0,2}\s*-?\s*[0-9]{2,4}(?:\s*-\s*[A-Z]{1,3})?)\b"
+)
+
+
+def _printed_item_code(text: str) -> str | None:
+    """The specifier's item code from the page header, in pypdfium text order.
+
+    The header value is the first fixture-code-shaped token appearing before the
+    "Locations:" marker (location codes live after it; the manufacturer/model
+    block later still). Interior spaces ("RC -301-L") are normalised away.
+    Returns None when no such token is present.
+    """
+    if not text:
+        return None
+    # Only trust this on a single-item FF&E spec page, which prints an explicit
+    # "Item Number"/"Item Quantity"/"Spec No" header. A real multi-row schedule
+    # or bid form has no such per-item header, so it falls through untouched.
+    if not re.search(r"(?i)\bitem\s*(?:number|no\.?|#|quantity)\b|\bspec(?:ification)?\s*(?:number|no\.?|#)\b", text):
+        return None
+    head = re.split(r"(?i)(?:item\s+quantity\s+)?locations?\s*:", text, maxsplit=1)[0]
+    for m in _ITEM_CODE_SHAPE.finditer(head):
+        s = re.sub(r"\s*-\s*", "-", m.group(1)).replace(" ", "").upper()
+        if re.fullmatch(r"(?:19|20)[0-9]{2}", s):      # a year, not a code
+            continue
+        if s in NOISE_PREFIXES:
+            continue
+        if re.split(r"[- /0-9]", s, maxsplit=1)[0] in NOISE_PREFIXES:
+            continue
+        if not re.match(r"^[A-Z]{1,4}[0-9]?-?[0-9]", s):
+            continue
+        return s
+    return None
+
+
 def page_codes(page: PageData) -> list[str]:
     normalized_text = page.text.translate(str.maketrans({"‐": "-", "‑": "-", "–": "-", "—": "-", "−": "-"}))
+    # The specifier's own printed item field (page header) is authoritative:
+    # it beats location-list codes and manufacturer model numbers, which are
+    # what page_codes otherwise latches onto on a per-page FF&E spec sheet.
+    _printed = _printed_item_code(normalized_text)
+    if _printed:
+        return [_printed]
     codes = find_codes(normalized_text)
+    # patch94: hyphen-less fixture codes. All four CODE_PATTERNS require a
+    # hyphen, so PD1 / RD1EM / SD2 / V5 / KR1A / KS1 were invisible -- the
+    # root cause of Corso Chevy Chase, where every real code was missed.
+    # Admitted ONLY on document evidence, never on shape: measured over 11
+    # real RFQs the bare shape matches 131 tokens of which only 18 are
+    # fixtures (the rest are lamp bases E26/A19, lamp shapes T8/MR16, IP
+    # ratings, standards UL924/JA8, photometrics R9/L70, goniometer angles
+    # C0/C90/C180 and catalogue option codes M4TRS/DRD4XFL). See
+    # hyphenless.py. Adds 21 real codes across the set and changes nothing
+    # on the 9 RFQs that have no hyphen-less codes.
+    _hl_accepted, _hl_review = hyphenless.find_hyphenless_codes(page, codes)
+    for _code in _hl_accepted:
+        if _code not in codes:
+            codes.append(_code)
+    if _hl_review:
+        page.hyphenless_review = dict(_hl_review)
     fixture_tags = [
         code for code in codes
         if re.match(r"^(?:[A-Z]{1,4}-)?(?:LT|LF|LP|SC|WL|TL|FL|PL|CH|FX)-?\d", code, re.I)
@@ -82,7 +169,12 @@ def page_codes(page: PageData) -> list[str]:
     if printed:
         return printed
     if page.page_role == "schedule":
-        return codes
+        # A schedule page returned EVERY code-shaped token with no filter at
+        # all, which is how standards and sheet references became fixtures --
+        # Corso's 57 phantom DF- rows.
+        return [c for c in codes
+                if not MEASURED_VALUE.match(c)
+                and re.split(r"[- /\d]", c, maxsplit=1)[0] not in NOISE_PREFIXES]
     scored: list[tuple[float, str]] = []
     for code in codes:
         score = 0.4
@@ -116,6 +208,15 @@ def page_codes(page: PageData) -> list[str]:
 
 def classify_page_role(page: PageData) -> str:
     text = page.text.upper()
+    # A single-item FF&E spec page has the per-item "ITEM QUANTITY
+    # LOCATIONS:" header and exactly one printed item code. That header is
+    # unique to one-item spec sheets -- a real multi-item schedule TABLE
+    # never has it -- so such a page is a spec, not a schedule, even though
+    # its ITEM NUMBER / QUANTITY / FIXTURE TYPE labels would otherwise trip
+    # the schedule counter below (fixes LT-18 / p53). Jordan's rule: only
+    # run schedule logic on an actual item table.
+    if "ITEM QUANTITY LOCATIONS" in text and _printed_item_code(page.text):
+        return "spec"
     if "PRODUCTION QUANTIT" in text:
         return "schedule"
     if "RENDERING FOR DESIGN INTENT" in text or "DESIGN INTENT ONLY" in text:

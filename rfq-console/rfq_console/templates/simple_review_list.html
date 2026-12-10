@@ -1,0 +1,131 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RFQ review</title>
+<link rel="icon" href="{{ root }}/static/favicon.svg" type="image/svg+xml">
+<style>
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;
+ src:url("{{ root }}/static/fonts/inter-latin-wght-normal.woff2") format("woff2")}
+:root{--page:#f8f9fa;--card:#fff;--ink:#202124;--mid:#5f6368;--soft:#80868b;--line:#dadce0;
+ --line2:#eceff1;--blue:#1a73e8;--blue-dk:#1557b0;--blue-sf:#e8f0fe;--red:#d93025;
+ --green:#188038;--green-sf:#e6f4ea;--amber:#b06000;--amber-sf:#fef7e0;
+ --f:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+ color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font-family:var(--f);font-size:14px;
+ line-height:1.5;-webkit-font-smoothing:antialiased;
+ padding:32px max(16px,env(safe-area-inset-right,0)) 72px max(16px,env(safe-area-inset-left,0))}
+.wrap{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+h1{margin:0;font-size:1.625rem;font-weight:500;letter-spacing:-.01em}
+p.sub{margin:4px 0 0;color:var(--mid);font-size:.875rem}
+h2{margin:0 0 12px;font-size:.6875rem;font-weight:600;letter-spacing:.08em;
+ text-transform:uppercase;color:var(--soft)}
+
+/* tabs: radios + CSS, so no script is needed to switch */
+.tabin{position:absolute;opacity:0;width:1px;height:1px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line)}
+.tabs label{padding:11px 16px;font-size:.875rem;font-weight:500;color:var(--mid);
+ cursor:pointer;border-bottom:3px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.tabs label:hover{color:var(--ink);background:#f1f3f4;border-radius:6px 6px 0 0}
+.tabs .count{display:inline-block;margin-left:7px;font-size:.75rem;font-weight:600;
+ background:var(--line2);color:var(--mid);border-radius:10px;padding:1px 7px}
+#t-review:checked ~ .tabs label[for="t-review"],
+#t-redact:checked ~ .tabs label[for="t-redact"]{color:var(--blue);border-bottom-color:var(--blue)}
+#t-review:checked ~ .tabs label[for="t-review"] .count{background:var(--blue-sf);color:var(--blue-dk)}
+.pane{display:none;flex-direction:column;gap:16px}
+#t-review:checked ~ .pane-review{display:flex}
+#t-redact:checked ~ .pane-redact{display:flex}
+.tabin:focus-visible ~ .tabs label[for="t-review"],
+.tabin:focus-visible ~ .tabs label[for="t-redact"]{outline:3px solid var(--blue);outline-offset:-3px}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px}
+.pad{padding:20px 22px}
+a.row{display:block;padding:15px 20px;border-top:1px solid var(--line2);text-decoration:none;
+ color:inherit}
+a.row:first-of-type{border-top:none}
+a.row:hover{background:#f8f9fa}
+a.row b{color:var(--blue);font-size:.9375rem;font-weight:600}
+a.row span{display:block;color:var(--mid);font-size:.8125rem;margin-top:3px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;
+ vertical-align:1px}
+.d-stop{background:var(--red)}.d-leak{background:var(--amber)}
+.empty{padding:20px 22px;color:var(--mid);font-size:.875rem;margin:0}
+.banner{display:flex;gap:12px;border-radius:8px;padding:14px 16px;font-size:.875rem}
+.banner .ic{flex:none;width:18px;height:18px;border-radius:50%;font-weight:700;font-size:12px;
+ line-height:18px;text-align:center;color:#fff}
+.b-ok{background:var(--green-sf);color:#0d652d}.b-ok .ic{background:var(--green)}
+.b-warn{background:var(--amber-sf);color:#6b3b00}.b-warn .ic{background:var(--amber)}
+.btn{font:inherit;font-size:.875rem;font-weight:500;padding:9px 16px;border-radius:6px;
+ border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;
+ display:inline-flex;align-items:center;gap:8px}
+.btn:hover{background:#f1f3f4}
+.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;
+ box-shadow:0 1px 2px rgba(60,64,67,.3)}
+.btn-primary:hover{background:var(--blue-dk);border-color:var(--blue-dk)}
+.up{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.up input[type=file]{font:inherit;font-size:.875rem;min-width:0;flex:1 1 220px}
+.jrow{display:flex;gap:14px;align-items:center;padding:14px 20px;border-top:1px solid var(--line2)}
+</style></head><body><div class="wrap">
+
+<div>
+  <h1>RFQ review</h1>
+  <p class="sub">Documents the pipeline wants a person to look at, and a place to redact a
+     file by hand.</p>
+</div>
+
+<input class="tabin" type="radio" name="tab" id="t-review" {{ '' if tab == 'redact' else 'checked' }}>
+<input class="tabin" type="radio" name="tab" id="t-redact" {{ 'checked' if tab == 'redact' else '' }}>
+
+<div class="tabs">
+  <label for="t-review">Needs review{% if rows %}<span class="count">{{ rows|length }}</span>{% endif %}</label>
+  <label for="t-redact">Redact a file</label>
+</div>
+
+<div class="pane pane-review">
+  <div class="card">
+  {% for r in rows %}
+    <a class="row" href="{{ base }}/{{ r.id }}">
+      <b><span class="dot {{ 'd-stop' if r.stopped else 'd-leak' }}"></span>{{ r.project }}</b>
+      <span>{{ r.when }} &middot; {{ r.halt_short }}</span></a>
+  {% else %}
+    <p class="empty">Nothing is waiting. Every RFQ either shipped cleanly or stopped for a
+       reason that is not a redaction decision.</p>
+  {% endfor %}
+  </div>
+</div>
+
+<div class="pane pane-redact">
+  {% if msg %}<div class="banner b-ok"><span class="ic">&check;</span><div>{{ msg }}</div></div>{% endif %}
+  {% if err %}<div class="banner b-warn"><span class="ic">!</span><div>{{ err }}</div></div>{% endif %}
+
+  <div class="card pad">
+    <h2>Upload a PDF</h2>
+    <form class="up" method="post" action="{{ base }}/tools/upload" enctype="multipart/form-data">
+      <input type="file" name="pdf" accept="application/pdf,.pdf" required>
+      <button class="btn btn-primary" type="submit">Upload and open</button>
+    </form>
+    <p class="sub">Up to {{ maxmb }} MB. Draw over anything that should go &mdash; what you
+       remove is deleted from the file, not covered over, so it cannot be recovered from the
+       copy you hand on.</p>
+  </div>
+
+  <div class="card">
+    <div class="pad" style="padding-bottom:4px"><h2>Files you have redacted</h2></div>
+    {% for j in jobs %}
+    <div class="jrow">
+      <div style="flex:1 1 auto;min-width:0">
+        <a href="{{ base }}/tools/{{ j.id }}" style="font-weight:600">{{ j.name }}</a>
+        <div class="sub">{{ j.when }} &middot; {{ j.pages }} page{{ '' if j.pages == 1 else 's' }}
+          {%- if j.applied %} &middot; {{ j.boxes }} area{{ '' if j.boxes == 1 else 's' }} removed
+            {%- if j.by %} by {{ j.by }}{% endif %}
+          {%- else %} &middot; nothing removed yet{% endif %}</div>
+      </div>
+      {% if j.applied %}<a class="btn" href="{{ base }}/tools/{{ j.id }}/download">Download</a>{% endif %}
+    </div>
+    {% else %}
+    <p class="empty">Nothing uploaded yet.</p>
+    {% endfor %}
+  </div>
+</div>
+
+</div></body></html>

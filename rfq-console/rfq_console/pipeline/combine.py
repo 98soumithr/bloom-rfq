@@ -83,12 +83,16 @@ def rows_from_extraction(ctx: RunContext, extract_out: dict) -> list[dict]:
     for key in extract_out.get("order") or list(extract_out.get("docs", {})):
         d = extract_out["docs"].get(key) or {}
         if d.get("vision"):
-            rows += rows_from_vision(ctx, key, d)
+            rows += rows_from_vision(ctx, key, d, {r["folder"] for r in rows if r.get("folder")})
             continue
         if not d.get("review_json"):
             continue
         review = json.loads((ctx.run_dir / d["review_json"]).read_text(encoding="utf-8"))
         info = {f["fixture_id"]: f for f in d.get("fixtures", [])}
+        # 24 Oct 2026: page_role per page, so drop decisions downstream can ask
+        # "does this fixture own a spec page?" instead of only "is it on a list".
+        _roles = {p.get("number"): p.get("page_role")
+                  for p in (review.get("extraction") or {}).get("pages") or []}
         for fxd in (review.get("extraction") or {}).get("fixtures") or []:
             meta = info.get(fxd.get("fixture_id"), {})
             img = meta.get("item_image")
@@ -98,8 +102,103 @@ def rows_from_extraction(ctx: RunContext, extract_out: dict) -> list[dict]:
                        item_pdf=meta.get("item_pdf"), item_image=img, origin="extraction")
             row["pages"] = list(meta.get("pages") or fxd.get("pages") or [])
             row["drawing_pages"] = list(meta.get("drawing_pages") or [])
+            row["spec_pages"] = [p for p in row["pages"] if _roles.get(p) == "spec"]
             rows.append(row)
     return rows
+
+
+def _stem(code: str) -> str:
+    """F-07B -> F-07, LF-103 -> LF-10, 80-LT-0100 -> 80-LT-010.
+
+    The point is only to recognise siblings: two codes from the same series.
+    A trailing variant letter is dropped; otherwise the last digit is.
+    """
+    import re as _re
+    c = (code or "").upper().strip()
+    m = _re.match(r"^(.*\d)[A-Z]$", c)
+    if m:
+        return m.group(1)
+    return _re.sub(r"\d$", "", c)
+
+
+def _base(code: str) -> str:
+    """F-07B -> F-07, LF-101A -> LF-101. Drops one trailing variant letter."""
+    import re as _re
+    return _re.sub(r"(?<=\d)[A-Z]$", "", (code or "").upper().strip())
+
+
+def _prefix(code: str) -> str:
+    """LF-102 -> LF, 80-LT-0100 -> 80-LT. The letters before the number group."""
+    import re as _re
+    m = _re.match(r"^([A-Z0-9]*[A-Z])[-_ ]?\d", (code or "").upper().strip())
+    return m.group(1) if m else ""
+
+
+def _relation(code: str, expected: list[str]) -> str:
+    """How this code relates to the ones the RFQ did list, in plain words."""
+    b, p = _base(code), _prefix(code)
+    for e in expected or []:
+        if e and b and _base(e) == b and (e or "").upper() != (code or "").upper():
+            return "it is a variant of %s, which this RFQ does list" % e
+    sibs = sorted({e for e in (expected or []) if e and p and _prefix(e) == p})
+    if sibs:
+        return "it is the same series as %s" % ", ".join(sibs[:2])
+    return "it was read as a fixture in its own right"
+
+
+def keep_spec_page_fixtures(before: list[dict], after: list[dict],
+                            expected: list[str]) -> tuple[list[dict], list[str]]:
+    """Re-admit any extracted fixture that owns a spec page and was removed.
+
+    Runs after schedule_first() or drop_unlisted(), whichever handled this run.
+    Those decide the item list from `expected` -- a list the pipeline derives
+    itself, and which on both 23 Oct failures was simply incomplete. Deleting a
+    fixture on the strength of an incomplete self-derived list is the most
+    expensive mistake this file can make: The Providence shipped a 2-row sheet
+    for a 3-fixture package, Par a dice a 2-row sheet for 14.
+
+    So the asymmetry is deliberate. A fixture the extraction service produced,
+    sitting on a page that same service classified as a spec page, is kept and
+    flagged for a human. It is never silently deleted. Junk that is merely
+    printed in body text owns no spec page of its own and is still dropped.
+    """
+    from .extract import code_key
+
+    kept = {code_key(r.get("code")) for r in after}
+    out, notes = list(after), []
+    for r in before:
+        k = code_key(r.get("code"))
+        if not k or k in kept:
+            continue
+        if r.get("from") != "extraction" or not (r.get("spec_pages") or []):
+            continue
+        out.append(r)
+        kept.add(k)
+        pages = ", ".join("p%s" % p for p in (r.get("spec_pages") or [])[:4])
+        why = _relation(r.get("code") or "", expected)
+        notes.append(
+            "%s (%s) is not on this RFQ's list of %d item code(s), but it has its own "
+            "spec page and %s, so it was kept and flagged rather than dropped. Check it "
+            "belongs on the quote." % (r["code"], pages, len(expected or []), why))
+    return out, notes
+
+
+def _has_schedule_page(ctx: RunContext, extract_out: dict) -> bool:
+    """True only when some processed document has a page the extractor classed
+    as a schedule (an actual item table). Read from each doc's review JSON."""
+    import json as _json
+    for d in (extract_out.get("docs") or {}).values():
+        rjson = d.get("review_json") if isinstance(d, dict) else None
+        if not rjson:
+            continue
+        try:
+            review = _json.loads((ctx.run_dir / rjson).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for p in (review.get("extraction") or {}).get("pages") or []:
+            if p.get("page_role") == "schedule":
+                return True
+    return False
 
 
 def correct_extraction(ctx: RunContext, rows: list[dict], extract_out: dict, redact_out: dict) -> tuple[list[dict], list[str]]:
@@ -108,6 +207,12 @@ def correct_extraction(ctx: RunContext, rows: list[dict], extract_out: dict, red
 
     paths = {d["key"]: ctx.run_dir / d["path"] for d in redact_out.get("docs", []) if d.get("path")}
     expected = [e["code"] for e in extract_out.get("expected_codes") or []]
+    # Jordan (FSOCR-0072): the expected list is model/body/filename-derived, not
+    # a real schedule, and reconcile uses it to RENAME printed header codes into
+    # model numbers and location codes. Only trust it when this package actually
+    # carries a schedule page; otherwise the printed per-page item code wins.
+    if not _has_schedule_page(ctx, extract_out):
+        expected = []
     out, notes = [], []
     order = []
     for r in rows:
@@ -144,7 +249,259 @@ def correct_extraction(ctx: RunContext, rows: list[dict], extract_out: dict, red
         ctx.log(n, stage="combine")
     for n in keep_page_notes(out, pages_by_key):
         ctx.log(n, stage="combine")
+    # Last, once every rename and merge has happened: anything the document
+    # never listed is not a fixture. See drop_unlisted() for the guards.
+    # 18 Oct 2026: schedule-first. When this RFQ has a schedule we can see in
+    # the document, the item list comes FROM it (schedule_first); drop_unlisted
+    # remains the path for every RFQ that has no usable schedule.
+    _before_drop = list(out)
+    out, unlisted_notes, _sf = schedule_first(ctx, out, expected, pages_by_key, paths)
+    if not _sf:
+        out, unlisted_notes = drop_unlisted(out, expected)
+    # 24 Oct 2026: whichever path ran, nothing with its own spec page is lost.
+    out, _rescued = keep_spec_page_fixtures(_before_drop, out, expected)
+    _resc_codes = {m.split(" (")[0] for m in _rescued}
+    unlisted_notes = [x for x in unlisted_notes
+                      if x.split(" (")[0] not in _resc_codes]
+    unlisted_notes += _rescued
+    for n in unlisted_notes:
+        ctx.log(n, stage="combine")
+    notes += unlisted_notes
     return out, notes
+
+
+def drop_unlisted(rows: list[dict], expected: list[str]) -> tuple[list[dict], list[str]]:
+    """A code the document never lists is not a fixture to quote.
+
+    17 Oct 2026 (Voco Oceanside): the delivery carried an item folder for
+    TLG1313516 -- a manufacturer part page -- and for a lightology.com vendor
+    cut sheet. reconcile's Rule 1 already applies this principle to TAGS, and
+    even logged "most likely a manufacturer part number", yet a folder and a
+    factory-sheet row were still produced. A designer pasting a manufacturer's
+    own sheet into a spec set is ordinary, so this is not a Voco quirk.
+
+    Must run AFTER recover_codes() and _merge_same_code(): before those, a row
+    that will become a real code is still UNSPEC-nnn and the expected list looks
+    unsatisfied.
+
+    Three guards, all required, because `expected` is model-derived and dropping
+    an item is the most destructive thing in this file:
+      1. a non-empty expected list, or there is nothing to judge against;
+      2. every expected code already covered -- if the list and the rows
+         disagree, the list is not trustworthy here and nothing is dropped;
+      3. at least one surviving row.
+
+    Nothing is lost: these pages stay in the full redacted factory PDF. They
+    simply stop being quoted as fixtures.
+    """
+    from .items import normalize_code
+    from .reconcile import _tail_of
+
+    exp = {normalize_code(e) for e in (expected or []) if e}
+    exp.discard(None)
+    if not exp or len(rows) < 2:
+        return rows, []
+
+    def listed(code: str) -> bool:
+        n = normalize_code(code) or ""
+        return bool(n) and (n in exp or any(_tail_of(n, e) or _tail_of(e, n) for e in exp))
+
+    have = {normalize_code(r["code"]) or "" for r in rows}
+    unmet = {e for e in exp
+             if e not in have and not any(_tail_of(e, h) or _tail_of(h, e) for h in have if h)}
+    if unmet:
+        return rows, [f"{len(unmet)} expected code(s) are still unaccounted for "
+                      f"({', '.join(sorted(unmet)[:4])}), so codes the document does not list "
+                      "were left alone rather than dropped."]
+
+    # FIX (Roka Akor, 3 Dec 2026): a vision-fallback row (origin="vision") is a real
+    # fixture read off a zero-fixture image-only PDF, not a vendor part number. It has
+    # no reliable schedule to be judged against, so it is never dropped as "unlisted".
+    keep = [r for r in rows if listed(r["code"]) or r.get("from") == "vision"]
+    if not keep or len(keep) == len(rows):
+        return rows, []
+    notes = []
+    for r in rows:
+        if r not in keep:
+            pages = ", ".join(f"p{p}" for p in (r.get("pages") or [])[:4])
+            notes.append(f"{r['code']} ({pages or 'no pages'}) is not one of this RFQ's "
+                         f"{len(exp)} listed item codes - a manufacturer part or vendor cut "
+                         "sheet, not a fixture to quote. No item folder was made for it; its "
+                         "pages remain in the factory PDF.")
+    return keep, notes
+
+
+TYPE_STAMP = __import__("re").compile(r"TYPE\s*[:\uff1a]\s*([A-Z0-9][A-Z0-9\-\.]{0,13})", __import__("re").I)
+
+
+def schedule_first(ctx: RunContext, rows: list[dict], expected: list[str],
+                   pages_by_key: dict[str, list[str]],
+                   paths: dict[str, "Path"]) -> tuple[list[dict], list[str], bool]:
+    """Build the item list FROM the schedule, instead of from the extractor.
+
+    18 Oct 2026 (Four Seasons Chicago, Sunny). The pipeline was extractor-first:
+    the extractor emitted a row per thing that looked like an item, those rows
+    BECAME the items, and the schedule was consulted only at the end to delete
+    the wrong ones (drop_unlisted). Measured over 40 runs, 222 of 379 item
+    folders were things the schedule never listed. Four Seasons shipped a
+    38-row factory sheet of which 29 rows were vendor SKUs, a lamp socket
+    (GU-24), a colour temperature (K-2700K) and an LED test standard
+    (LM-79-2008). The schedule had been read correctly -- all 18 codes -- before
+    any of that happened.
+
+    So the direction is inverted here: the schedule says which fixtures exist,
+    and pages are assigned to them. A page declares its own fixture when the
+    vendor stamps "TYPE: KS1" on it (108 such pages across the corpus); failing
+    that, a page belongs to the single scheduled code printed on it, and
+    otherwise continues the previous page's fixture.
+
+    Returns (rows, notes, applied). applied=False means this run is not a
+    schedule-first case and the caller should fall back to drop_unlisted().
+    """
+    import copy
+    import re as _re
+    from .items import normalize_code
+    from .reconcile import _code_pattern, recut_item, _rename
+
+    if not expected or not pages_by_key:
+        return rows, [], False
+    # FIX (Roka Akor, 3 Dec 2026): rows a vision fallback read from a
+    # zero-fixture, image-only PDF have no trustworthy coded schedule to be
+    # gated against. Gating them here re-dropped genuinely-extracted fixtures
+    # whose codes were not on the thin model-derived expected list. When the
+    # extracted rows are vision-sourced, this is not a schedule-first case;
+    # fall through to drop_unlisted(), which keeps rows while expected codes
+    # remain unmet.
+    _vision_rows = [r for r in rows if r.get('from') == 'vision']
+    if _vision_rows and len(_vision_rows) == len([r for r in rows if r.get('from') in ('vision','extraction')]):
+        return rows, [], False
+
+    total_pages = sum(len(v) for v in pages_by_key.values())
+    full = "\n".join("\n".join(v) for v in pages_by_key.values()).upper()
+    scheduled = [e for e in expected if e and _re.search(_code_pattern(e), full, _re.I)]
+
+    # GUARD 1. A schedule we can actually see in THIS document, and a document
+    # big enough to hold one page per fixture. r20261016-082337-ffa1d3 lists 37
+    # codes against 5 redacted pages: its codes live in a document this run
+    # never processed, so it is not a schedule-first case.
+    if len(scheduled) < 3 or total_pages < len(scheduled):
+        return rows, [], False
+
+    by_key = {code_key(e): e for e in scheduled}
+
+    owned: dict[str, dict[str, list[int]]] = {}
+    for key, pages in pages_by_key.items():
+        last = None
+        for i, pg in enumerate(pages, start=1):
+            stamp = None
+            for m in TYPE_STAMP.finditer(pg):
+                k = code_key(m.group(1).upper().rstrip("."))
+                if k in by_key:
+                    stamp = by_key[k]
+                    break
+            if stamp:
+                last = stamp
+            else:
+                here = [e for e in scheduled if _re.search(_code_pattern(e), pg, _re.I)]
+                if len(here) == 1:
+                    last = here[0]
+            if last:
+                owned.setdefault(last, {}).setdefault(key, []).append(i)
+
+    # GUARD 2. If fewer than half the scheduled fixtures could be placed on a
+    # page, our read of this document is not good enough to rebuild its item
+    # list from. Leave the run to the old path rather than guess.
+    if len(owned) * 2 < len(scheduled):
+        return rows, [], False
+
+    notes: list[str] = []
+    out: list[dict] = []
+    claimed: set[int] = set()
+
+    for code in scheduled:
+        where = owned.get(code)
+        # GUARD 3. Never invent an empty folder. A scheduled fixture with no
+        # pages in the document (Four Seasons KM1) is REPORTED missing by
+        # missing_codes(); it does not become an item. Simulated on
+        # r20261013-091541-81f771 this guard is the difference between 4 clean
+        # folders and 8 folders of which 4 are empty.
+        if not where:
+            continue
+        exact = next((r for r in rows if code_key(r.get("code")) == code_key(code)), None)
+        base, created = exact, False
+        if base is None:
+            best, score = None, 0
+            for r in rows:
+                if r.get("from") != "extraction":
+                    continue
+                k = r.get("source_key")
+                if k not in where:
+                    continue
+                n = len(set(p for p in (r.get("pages") or []) if isinstance(p, int)) & set(where[k]))
+                if n > score:
+                    best, score = r, n
+            if best is None:
+                continue
+            base, created = best, True
+        try:
+            new = copy.deepcopy(base)
+        except Exception as exc:  # noqa: BLE001 - never lose the run over a copy
+            notes.append(f"{code}: could not be split out of {base.get('code')} ({exc}).")
+            continue
+        key = max(where, key=lambda k: len(where[k]))
+        new["source_key"] = key
+        new["pages"] = sorted(where[key])
+        _rename(new, code)
+        if created:
+            new["needs_review"] = True
+            pg = ", ".join(f"p{p}" for p in new["pages"][:4])
+            notes.append(f"{code} is on this RFQ's schedule and its pages ({pg}) were inside "
+                         f"{base.get('code')}'s page range, so it had no folder of its own. One was "
+                         "created from the schedule. Its spec fields come from that shared row and "
+                         "may be incomplete - please check this item.")
+        recut_item(ctx, new, paths.get(key), notes, "schedule")
+        out.append(new)
+        if exact is not None:
+            claimed.add(id(exact))
+
+    # GUARD 5. Never lose a fixture the old path was already delivering.
+    # Page ownership is a reading of the document and it can fail: measured on
+    # r20261015-105526-bc7ecb and r20261016-111627-675649, building the item
+    # list purely from owned pages silently dropped 3 real scheduled fixtures
+    # between them. So a scheduled code whose pages could not be attributed
+    # keeps the row the extractor gave it. This makes schedule_first a union
+    # with the old result, never a subtraction from it.
+    exp_keys = {code_key(e) for e in expected if e}
+    placed = {code_key(r.get("code")) for r in out}
+    for r in rows:
+        k = code_key(r.get("code"))
+        if (r.get("from") == "extraction" and id(r) not in claimed
+                and k in exp_keys and k not in placed):
+            out.append(r)
+            placed.add(k)
+            notes.append(f"{r.get('code')} is on this RFQ's schedule but its pages could not be "
+                         "attributed to it from the document, so the item the extractor produced "
+                         "was kept unchanged rather than dropped.")
+
+    for r in rows:
+        if r.get("from") != "extraction" and id(r) not in claimed:
+            out.append(r)
+
+    # GUARD 4. Hand back nothing and the run would deliver nothing.
+    if not out:
+        return rows, [], False
+
+    dropped = [r.get("code") for r in rows
+               if r.get("from") == "extraction" and id(r) not in claimed
+               and code_key(r.get("code")) not in {code_key(c) for c in scheduled}]
+    if dropped:
+        shown = ", ".join(str(c) for c in dropped[:6]) + ("..." if len(dropped) > 6 else "")
+        notes.append(f"This RFQ's schedule lists {len(scheduled)} item codes and {len(out)} item "
+                     f"folders were built from it. {len(dropped)} extracted row(s) named something "
+                     f"the schedule does not list ({shown}) - vendor part numbers, drivers, lamp "
+                     "sockets and the like - so no folders were made for them. Their pages remain "
+                     "in the factory PDF.")
+    return out, notes, True
 
 
 def _merge_same_code(ctx: RunContext, rows: list[dict], paths: dict[str, "Path"]) -> tuple[list[dict], list[str]]:
@@ -419,7 +776,7 @@ def row_words(r: dict) -> set[str]:
     return sig_words(sb.value(r["fx"], "fixture_type"), sb.value(r["fx"], "description"), r.get("folder"), stem)
 
 
-def rows_from_vision(ctx: RunContext, key: str, d: dict) -> list[dict]:
+def rows_from_vision(ctx: RunContext, key: str, d: dict, used=None) -> list[dict]:
     """Rows Claude read from the page images of a document the extraction service found no fixtures in."""
     from .bodyspec import folder_name_for
 
@@ -431,7 +788,8 @@ def rows_from_vision(ctx: RunContext, key: str, d: dict) -> list[dict]:
                   "lamping": it.get("lamping"), "dimensions_spec": it.get("dimensions"), "shade": it.get("shade"),
                   "mounting": it.get("mounting"), "quantity": it.get("quantity"), "notes": it.get("notes")}
         name = it.get("name") or short_name(it.get("description")) or it.get("fixture_type")
-        folder = folder_name_for({"code": it.get("code"), "name": name}, i)
+        folder = folder_name_for({"code": it.get("code"), "name": name}, i,
+                                 set(used or ()) | {r["folder"] for r in rows if r.get("folder")})
         img = vis.get("image")
         fx = sb.fixture_from_fields(folder, values, str(ctx.run_dir / img) if img else None)
         row = _row(fx, code=it.get("code") or folder, source_key=key, source_name=d["name"], file_id=d.get("file_id"),
@@ -470,7 +828,8 @@ def rows_from_unmatched_body(ctx: RunContext, body: dict, extract_out: dict, row
                   "material": fields.get("material"), "finish": fields.get("finish"),
                   "dimensions_spec": fields.get("dimensions"), "shade": fields.get("shade"),
                   "quantity": f.get("qty"), "notes": "From the email body" + (f"; see {doc[1]['name']}" if doc else "")}
-        folder = folder_name_for({"code": f.get("code"), "name": short_name(desc)}, i)
+        folder = folder_name_for({"code": f.get("code"), "name": short_name(desc)}, i,
+                                 {r["folder"] for r in rows + added if r.get("folder")})
         pdf, img = None, None
         if doc:
             src = next((x for x in ctx.load_output("redact").get("docs", []) if x.get("key") == doc[0]), None)
@@ -515,6 +874,11 @@ def rows_from_body(ctx: RunContext, redact_out: dict) -> list[dict]:
         fx = sb.fixture_from_fields(d["folder"], values, str(ctx.run_dir / photo) if photo else None)
         row = _row(fx, code=it.get("code") or d["folder"], source_key=d["key"], source_name="email body",
                    file_id=None, item_pdf=d["path"], item_image=photo, origin="body")
+        # 16 Oct 2026 (SYNDICATE MULTI FAMILY): a photo lifted from the email IS
+        # the product picture - it is simply not a crop. Without this flag it was
+        # labelled "item_page_image" below, the kind deliver.py keeps on the
+        # server, so all three item folders shipped with no picture at all.
+        row["image_is_product"] = bool(photo)
         row["options"] = [f"OPTION {i}: {o}" for i, o in enumerate(opts, 1)] if len(opts) > 1 else []
         row["extra_photos"] = d.get("photos", [])[1:]
         row["ref_photos"] = d.get("ref_photos", [])
@@ -618,7 +982,87 @@ def apply_model_room(rows: list[dict], body: dict) -> list[str]:
     return notes
 
 
-def apply_quantities(rows: list[dict], body: dict, drop: set[str] | None = None) -> list[dict]:
+
+# A code followed (or preceded) by a quantity, as summary/schedule tables print it.
+# "MR2-502 ..... QTY 200", "GR-500  200", "200  GR-500", "DF-06: 4 pcs". The code
+# shape matches classify.CODE_RE; qty is a small positive integer, optionally "pcs"/"ea".
+_SUMMARY_CODE = r"[A-Z]{1,6}\d{0,2}(?:-[A-Z0-9]{1,4})+|[A-Z]{1,4}\d{2,4}[A-Z]?"
+_SUMMARY_QTY_LABEL = re.compile(
+    r"\b(?P<code>" + _SUMMARY_CODE + r")\b[^\n\d]{0,40}?\b(?:qty|quantity|count|total)\b[^\d]{0,8}(?P<qty>\d{1,5})\b",
+    re.I)
+_SUMMARY_CODE_THEN_QTY = re.compile(
+    r"\b(?P<code>" + _SUMMARY_CODE + r")\b[ \t.:|>\-]{1,}(?P<qty>\d{1,5})\b(?:\s*(?:pcs|pieces|units|ea|nos?)\b)?",
+    re.I)
+_SUMMARY_QTY_THEN_CODE = re.compile(
+    r"\b(?P<qty>\d{1,5})\b\s*(?:pcs|pieces|units|ea|nos?)?[ \t.:|>x\-]{1,}(?P<code>" + _SUMMARY_CODE + r")\b",
+    re.I)
+# A schedule-table ROW: a code at the start of the line, then description text, then a
+# quantity as the LAST number on the line. Only trusted when a QTY column is present
+# (otherwise a trailing dimension could be mistaken for a count). Dimensions usually
+# carry a unit (", in, mm, dia, x) right after the number; a bare integer at line end
+# in a QTY-column table is the count.
+_SUMMARY_ROW = re.compile(
+    r"^[ \t|>]*(?P<code>" + _SUMMARY_CODE + r")\b.*?(?<![\d.])(?P<qty>\d{1,5})\s*(?:pcs|pieces|units|ea|nos?)?\s*$",
+    re.I | re.M)
+# Words near a column of numbers that mean "this is a quantity column", so a bare
+# "CODE   200" row in a schedule is read as a quantity even without a per-row label.
+_QTY_COLUMN_HINT = re.compile(r"\b(qty|quantity|count|no\.?\s*of|total\s*qty|# req)\b", re.I)
+
+
+def summary_table_quantities(ctx, extract_out, doc_paths):
+    """{code_key: {"qty": int, "text": quote, "where": file}} from schedule / summary tables.
+
+    The summary table may sit at the top, at the end, or be a whole separate attachment;
+    all of its text is in the document, so this scans the full text of every document the
+    classifier called a fixture_schedule (and, as a fallback, any document whose text shows a
+    clear quantity column). A quantity can appear anywhere in the file, not just a header.
+    """
+    from .reconcile import page_texts
+    from .items import code_key as _ck
+    out: dict[str, dict] = {}
+    docs = extract_out.get("docs") or []
+    label_by_key = {d.get("key"): (d.get("label") or "") for d in docs}
+    name_by_key = {d.get("key"): (d.get("name") or "") for d in docs}
+
+    def consider(key, text, forced):
+        if not text:
+            return
+        has_col = bool(_QTY_COLUMN_HINT.search(text))
+        if not (forced or has_col):
+            return
+        where = name_by_key.get(key) or key or "summary table"
+        rxs = [_SUMMARY_QTY_LABEL, _SUMMARY_CODE_THEN_QTY, _SUMMARY_QTY_THEN_CODE]
+        if has_col:
+            rxs.append(_SUMMARY_ROW)  # code .... description .... COUNT (column layout)
+        for rx in rxs:
+            for m in rx.finditer(text):
+                code = m.group("code").upper()
+                try:
+                    qty = int(m.group("qty"))
+                except (TypeError, ValueError):
+                    continue
+                if qty <= 0 or qty > 100000:
+                    continue
+                k = _ck(code)
+                # First clear hit per code wins; a labelled ("QTY") hit upgrades a bare one.
+                prev = out.get(k)
+                labelled = rx in (_SUMMARY_QTY_LABEL, _SUMMARY_ROW)
+                if prev is None or (labelled and not prev.get("labelled")):
+                    line = next((ln for ln in text.splitlines() if code in ln.upper()), code)
+                    out[k] = {"qty": qty, "code": code, "text": line.strip()[:160],
+                              "where": where, "labelled": labelled}
+
+    for key, path in (doc_paths or {}).items():
+        forced = label_by_key.get(key) == "fixture_schedule"
+        try:
+            text = "\n".join(page_texts(path)) if path and path.exists() else ""
+        except Exception:  # noqa: BLE001
+            text = ""
+        consider(key, text, forced)
+    return out
+
+
+def apply_quantities(rows: list[dict], body: dict, drop: set[str] | None = None, summary: dict | None = None) -> list[dict]:
     """Body quantities win over the document. Both values and the provenance are recorded.
 
     A statement with a code goes to that code. Otherwise it goes to the one row whose words it shares
@@ -680,10 +1124,42 @@ def apply_quantities(rows: list[dict], body: dict, drop: set[str] | None = None)
         if r["from"] == "body" and r.get("qty_body") and sb.value(r["fx"], "quantity") in (None, ""):
             sb.set_quantity(r["fx"], r["qty_body"], f"email body: {r.get('qty_body_text') or r['qty_body']}"[:200])
     unassigned += apply_room_multipliers(rows, body, words, drop)
+    # Attach the summary/schedule-table quantity to each row it names.
+    summary = summary or {}
+    if summary:
+        for r in rows:
+            hit = summary.get(code_key(r.get("code"))) if r.get("code") else None
+            if hit:
+                r["qty_summary"] = hit["qty"]
+                r["qty_summary_text"] = hit.get("text")
+    # One value per cell, by priority Summary > Email > Spec. Record every present
+    # source so a disagreement between two PRESENT sources can be flagged. The cell
+    # never holds two numbers: only the winner is written.
     for r in rows:
-        r["body_overrode"] = r.get("qty_doc") is not None and r.get("qty_body") is not None and r["qty_doc"] != r["qty_body"]
-        if r.get("qty_body") is None and not r.get("qty_rooms"):
-            r["qty_source"] = "document" if r.get("qty_doc") is not None else r.get("qty_source")
+        s = r.get("qty_summary")
+        b = r.get("qty_body")
+        d = r.get("qty_doc")
+        # Document/spec value currently on the sheet (set by extraction/room multipliers).
+        # Priority: email body (the forwarder's own note) first, then the summary/
+        # schedule table, then the spec sheet. One value per cell; highest present wins.
+        present = [("email body", b), ("summary", s), ("spec sheet", d)]
+        present = [(name, v) for name, v in present if isinstance(v, int)]
+        r["qty_conflict"] = None
+        if not present and not r.get("qty_rooms"):
+            r["qty_source"] = r.get("qty_source")
+            continue
+        if present:
+            win_name, win_val = present[0]  # summary first, then email, then spec
+            distinct = {v for _, v in present}
+            if len(distinct) > 1:
+                r["needs_review"] = True
+                parts = "; ".join(f"{name} {v}" for name, v in present)
+                r["qty_conflict"] = (r.get("code") or r.get("name") or "item", win_name, win_val, parts)
+            # Write the single winning value unless it is already what the sheet shows.
+            if sb.value(r["fx"], "quantity") != win_val:
+                sb.set_quantity(r["fx"], win_val, f"{win_name}: {win_val}"[:200])
+            r["qty_source"] = win_name
+            r["body_overrode"] = win_name != "spec sheet" and d is not None and d != win_val
     return unassigned
 
 
@@ -1152,6 +1628,19 @@ def plan_items(ctx: RunContext, rows: list[dict], doc_paths: dict | None = None,
     items, notes = [], []
     doc_paths = doc_paths or {}
     used: dict[str, int] = {}
+    # The Laureate (3 Dec 2026): reference photos that fit no single item are copied into
+    # EVERY item folder (3 Oct decision). On a large body-only RFQ (51 items x 36 ref photos)
+    # that is ~1,900 near-duplicate uploads that flood the client folder. Cap it: when the
+    # per-folder copies would explode, drop them from the item folders -- they still live in
+    # the full redacted factory PDF, which the factory receives.
+    _max_ref = 0
+    for _r in rows:
+        _max_ref = max(_max_ref, len(_r.get("ref_photos") or []))
+    _ref_explodes = len(rows) * _max_ref > 150
+    if _ref_explodes:
+        notes.append(f"Reference photos were kept only in the factory PDF, not copied into each of "
+                     f"the {len(rows)} item folders ({_max_ref} unplaceable photo(s) would have been "
+                     f"{len(rows) * _max_ref} near-duplicate uploads).")
     for r in rows:
         folder = dropbox_safe(r.get("folder") or r["code"], "ITEM")
         n = used.get(folder.upper(), 0) + 1
@@ -1172,7 +1661,8 @@ def plan_items(ctx: RunContext, rows: list[dict], doc_paths: dict | None = None,
             # whole page wearing the <CODE>.jpg name (no photo could be cut, so
             # the redacted page stands in) is "item_page_image" and stays here,
             # because the item's own PDF already holds that page.
-            kind = "item_image" if (j or r.get("image_is_crop")) else "item_page_image"
+            kind = ("item_image" if (j or r.get("image_is_crop") or r.get("image_is_product"))
+                    else "item_page_image")
             files.append({"kind": kind, "local": img, "name": f"{folder}{extra}.jpg"})
         # Decision 4 Oct 2026: <CODE>.jpg is the cropped product photo; the whole page is <CODE> PAGE.jpg.
         if r.get("page_image"):
@@ -1186,7 +1676,7 @@ def plan_items(ctx: RunContext, rows: list[dict], doc_paths: dict | None = None,
             files.append({"kind": "item_spec_image", "local": sp,
                           "name": f"{folder}{suffix} SPEC {k}.jpg"})
         # Decision 3 Oct 2026: email photos that fit no single item are copied into every item folder.
-        for k, ref in enumerate(r.get("ref_photos") or [], 1):
+        for k, ref in (enumerate(r.get("ref_photos") or [], 1) if not _ref_explodes else []):
             # Its own kind for the same reason as the crop above: the 3 Oct
             # decision to copy these into every item folder was undone by
             # accident on 10 Oct when "item_image" was dropped wholesale.
@@ -1234,7 +1724,22 @@ def run(ctx: RunContext) -> dict:
     for n in clean_mounting(rows):
         ctx.log(n, stage="combine")
     review_notes += normalise_lamping(rows)
-    unassigned = apply_quantities(rows, body, drop=sig_words(project.get("name")))
+    _summary_qty = {}
+    if not extract_out.get("skipped"):
+        try:
+            _doc_paths_sq = {d["key"]: ctx.run_dir / d["path"] for d in redact_out.get("docs", []) if d.get("path")}
+            _summary_qty = summary_table_quantities(ctx, extract_out, _doc_paths_sq)
+        except Exception as _sqexc:  # noqa: BLE001
+            ctx.log(f"summary-table quantity read skipped: {_sqexc}", stage="combine")
+            _summary_qty = {}
+    unassigned = apply_quantities(rows, body, drop=sig_words(project.get("name")), summary=_summary_qty)
+    for _r in rows:
+        _c = _r.get("qty_conflict")
+        if _c:
+            _code, _win, _val, _parts = _c
+            review_notes.append(
+                f"QUANTITY: {_code} shows different quantities in different sources ({_parts}). "
+                f"Used {_val} from the {_win} (email note first, then summary table, then spec sheet). Please confirm.")
     review_notes += apply_changes(ctx, rows, body)
     review_notes += apply_model_room(rows, body)
     for r in rows:

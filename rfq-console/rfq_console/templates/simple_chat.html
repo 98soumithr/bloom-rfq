@@ -1,0 +1,154 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask · Bloom RFQ Console</title>
+<link rel="icon" href="{{ root }}/static/favicon.svg" type="image/svg+xml">
+<style>
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;
+ src:url("{{ root }}/static/fonts/inter-latin-wght-normal.woff2") format("woff2")}
+:root{
+ --paper:#fff; --chrome:#fafbfb; --ink:#1f2a29; --ink-2:#55635f; --ink-3:#7d8c89;
+ --line:#eaeeed; --line-2:#f2f5f4;
+ --accent:#2c8279; --accent-soft:#e8f3f1;
+ --ok:#1f8554; --ok-soft:#eaf6ef; --look:#946505; --look-soft:#fdf4e4;
+ --stop:#c0392f; --stop-soft:#fdeeec; --idle:#a9b4b2;
+ --f:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+ --r:8px; --rail:232px; color-scheme:light}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--chrome);color:var(--ink);font-family:var(--f);
+ font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.app{display:grid;grid-template-columns:var(--rail) 1fr;min-height:100%}
+.rail{background:var(--paper);border-right:1px solid var(--line);display:flex;
+ flex-direction:column;gap:4px;padding:20px 12px 16px max(16px,env(safe-area-inset-left,0));
+ position:sticky;top:0;height:100vh}
+.brand{display:flex;flex-direction:column;padding:0 8px 18px}
+.brand b{font-size:16px;font-weight:700;letter-spacing:-.02em}
+.brand span{font-size:11px;color:var(--ink-3);letter-spacing:.06em;text-transform:uppercase;font-weight:500}
+.navlab{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3);
+ font-weight:600;padding:8px 8px 6px}
+.nav{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r);
+ color:var(--ink-2);font-weight:500}
+.nav:hover{background:var(--chrome);color:var(--ink)}
+.nav[aria-current="page"]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.nav svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;
+ stroke-linecap:round;stroke-linejoin:round}
+.nav i{margin-left:auto;font-style:normal;font-size:12px;font-weight:600;color:var(--ink-3);
+ font-variant-numeric:tabular-nums}
+.nav i.hot{background:var(--look);color:#fff;border-radius:99px;padding:1px 7px;font-size:11px}
+.railfoot{margin-top:auto;padding:12px 10px 0;border-top:1px solid var(--line-2);
+ font-size:11.5px;color:var(--ink-3)}
+.work{min-width:0;display:flex;flex-direction:column;height:100vh}
+.top{background:var(--paper);border-bottom:1px solid var(--line);
+ padding:18px max(20px,env(safe-area-inset-right,0)) 18px max(20px,env(safe-area-inset-left,0))}
+h1{margin:0;font-size:19px;font-weight:650;letter-spacing:-.02em}
+.sub{margin:3px 0 0;font-size:12.5px;color:var(--ink-3)}
+.pane{flex:1;overflow-y:auto;padding:22px max(20px,env(safe-area-inset-right,0)) 22px max(20px,env(safe-area-inset-left,0))}
+.thread{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.msg{display:flex;gap:9px;align-items:flex-start;max-width:85%}
+.msg.me{align-self:flex-end;flex-direction:row-reverse}
+.bubble{padding:10px 13px;border-radius:13px;font-size:13.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.msg.bot .bubble{background:var(--paper);border:1px solid var(--line);border-top-left-radius:4px;color:var(--ink)}
+.msg.me .bubble{background:var(--accent);color:#fff;border-top-right-radius:4px}
+.av{width:26px;height:26px;border-radius:99px;flex:none;display:grid;place-items:center;
+ font-size:11px;font-weight:700}
+.msg.bot .av{background:var(--accent-soft);color:var(--accent)}
+.msg.me .av{background:#dfe8e6;color:var(--ink-2)}
+.hello{max-width:720px;margin:0 auto 4px;color:var(--ink-3);font-size:13px;text-align:center;padding:6px 0 10px}
+.chips{max-width:720px;margin:0 auto 6px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.chip{border:1px solid var(--line);background:var(--paper);border-radius:99px;padding:6px 12px;
+ font-size:12.5px;color:var(--ink-2);font-weight:500}
+.chip:hover{border-color:var(--accent);color:var(--accent)}
+.composer{border-top:1px solid var(--line);background:var(--paper);
+ padding:14px max(20px,env(safe-area-inset-right,0)) max(16px,env(safe-area-inset-bottom,0)) max(20px,env(safe-area-inset-left,0))}
+.cform{max-width:720px;margin:0 auto;display:flex;gap:10px;align-items:flex-end}
+.cform input[type=text]{flex:1;border:1px solid var(--line);background:var(--chrome);
+ border-radius:11px;padding:11px 14px;font:inherit;font-size:14px;color:var(--ink)}
+.cform input[type=text]:focus{border-color:var(--accent);outline:none}
+.send{background:var(--accent);color:#fff;font-weight:600;font-size:13.5px;padding:11px 18px;border-radius:11px}
+.send:hover{background:#246d65}
+.clearlink{display:block;max-width:720px;margin:10px auto 0;text-align:center;font-size:12px;color:var(--ink-3)}
+.clearlink a:hover{color:var(--stop)}
+.flash{max-width:720px;margin:0 auto 14px;border-radius:10px;padding:10px 14px;font-size:13px;font-weight:500}
+.flash.ok{background:var(--ok-soft);color:var(--ok)}
+@media (max-width:760px){
+ .app{grid-template-columns:1fr}
+ .rail{position:static;height:auto;flex-direction:row;overflow-x:auto;gap:6px}
+ .brand,.navlab,.railfoot{display:none}
+ .work{height:auto;min-height:calc(100vh - 60px)}
+}
+.confirm{max-width:720px;margin:14px auto 0;background:var(--look-soft);border:1px solid #eedcb4;
+ border-radius:12px;padding:14px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.confirm p{margin:0;flex:1;min-width:200px;font-size:13px;color:var(--ink-2)}
+.confirm p b{color:var(--ink)}
+.confirm .yes{background:var(--accent);color:#fff;font-weight:600;font-size:13px;padding:9px 16px;border-radius:9px}
+.confirm .yes:hover{background:#246d65}
+.confirm .no{color:var(--ink-3);font-size:13px;font-weight:500;padding:9px 10px}
+.confirm .no:hover{color:var(--stop)}
+</style>
+</head><body>
+<div class="app">
+
+<aside class="rail">
+  <div class="brand"><b>Bloom</b><span>RFQ Console</span></div>
+  <div class="navlab">Workspace</div>
+  <a class="nav" href="{{ base }}?nav=rfqs">
+    <svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>RFQs <i>{{ n_rfqs }}</i></a>
+  <a class="nav" href="{{ base }}?nav=review">
+    <svg viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17h.01"/></svg>
+    Needs review {% if n_review %}<i class="hot">{{ n_review }}</i>{% else %}<i>0</i>{% endif %}</a>
+  <a class="nav" href="{{ base }}?nav=redact">
+    <svg viewBox="0 0 24 24"><path d="M6 4h12v16H6z"/><path d="M9 10h6M9 14h6"/></svg>Redact a file</a>
+  <a class="nav" href="{{ base }}/chat" aria-current="page">
+    <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>Ask</a>
+  <div class="railfoot">Ask about any run, or say &ldquo;rerun it&rdquo;.</div>
+</aside>
+
+<div class="work">
+  <div class="top">
+    <h1>Ask</h1>
+    <p class="sub">A quick helper. Ask what happened with a run, or tell it to rerun one.</p>
+  </div>
+
+  <div class="pane">
+    {% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}
+    {% if not messages %}
+      <p class="hello">Hi! I can tell you what happened with any RFQ and rerun one for you. Try:</p>
+      <div class="chips">
+        <a class="chip" href="{{ base }}/chat?say={{ 'What needs my attention?'|urlencode }}">What needs my attention?</a>
+        <a class="chip" href="{{ base }}/chat?say={{ 'Why did the last run fail?'|urlencode }}">Why did the last run fail?</a>
+        <a class="chip" href="{{ base }}/chat?say={{ 'Rerun the last failed one'|urlencode }}">Rerun the last failed one</a>
+      </div>
+    {% endif %}
+    <div class="thread">
+      {% for m in messages %}
+        <div class="msg {{ 'me' if m.role == 'user' else 'bot' }}">
+          <div class="av">{{ 'You' if m.role == 'user' else 'B' }}</div>
+          <div class="bubble">{{ m.text }}</div>
+        </div>
+      {% endfor %}
+    </div>
+    {% if messages %}
+    <p class="clearlink"><a href="{{ base }}/chat?clear=1">Clear conversation</a></p>
+    {% endif %}
+    {% if pending %}
+    <div class="confirm">
+      <p>Rerun <b>{{ pending.name }}</b> {{ pending.where }}? This re-does the run and, when it finishes, sends the factory copy again.</p>
+      <form method="post" action="{{ base }}/chat/confirm" style="display:inline"><button class="yes" type="submit">Yes, rerun</button></form>
+      <form method="post" action="{{ base }}/chat/cancel" style="display:inline"><button class="no" type="submit">No, cancel</button></form>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="composer">
+    <form class="cform" method="post" action="{{ base }}/chat">
+      <input type="text" name="message" placeholder="Ask about a run, or say &ldquo;rerun Joe&rsquo;s Seafood&rdquo;&hellip;"
+             autocomplete="off" autofocus maxlength="500">
+      <button class="send" type="submit">Send</button>
+    </form>
+  </div>
+</div>
+</div>
+</body></html>

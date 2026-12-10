@@ -1,0 +1,23 @@
+# Bloom RFQ — rfq-console Dockerfile
+#
+# ⚠️ RECONSTRUCTED. The rfq-console container had no Dockerfile inside /app, and
+# the original lives in /home/ubuntu/bloom-rfq (not readable at export time).
+# This is rebuilt to match the live image: Python 3.12, /app workdir, the
+# requirements.txt from the container, and the exact CMD the live container runs.
+# Verify against the original once /home/ubuntu/bloom-rfq is readable.
+
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+EXPOSE 8090
+
+# Exact CMD from the live container (docker inspect):
+CMD ["uvicorn", "rfq_console.app:create_app", "--factory", \
+     "--host", "0.0.0.0", "--port", "8090", "--workers", "1", \
+     "--proxy-headers", "--forwarded-allow-ips", "*"]

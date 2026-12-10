@@ -6,13 +6,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from datetime import date, timedelta
 
-from . import auth, charts, stats
+from . import assist, auth, charts, issues, stats
 from .db import loads
 from .failures import CATEGORIES
 from .pipeline.classify import LABEL_TITLES, LABELS
@@ -23,13 +23,31 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 STATUS_FILTERS = {
     "": ("All", None),
-    "active": ("Active", ("queued", "running", "waiting_disk", "waiting_service", "awaiting_delivery")),
+    "active": ("In progress", ("queued", "running", "waiting_disk", "waiting_service", "awaiting_delivery")),
     "done": ("Done", ("done",)),
-    "done_review": ("Needs review", ("done_review",)),
-    "skipped": ("Skipped", ("skipped",)),
-    "failed": ("Failed", ("failed",)),
-    "waiting": ("Waiting", ("waiting_disk", "waiting_service")),
-    "ignored": ("Ignored (own alerts)", ("ignored",)),
+    "done_review": ("Needs a look", ("done_review",)),
+    "skipped": ("Not an RFQ", ("skipped",)),
+    "failed": ("Stopped", ("failed",)),
+    "waiting": ("Paused", ("waiting_disk", "waiting_service")),
+    "ignored": ("Our own alerts", ("ignored",)),
+}
+
+# The thirteen stages, named for what a maintainer would say is happening.
+# STAGE_TITLES stays as it is: the engineering view still wants "analyze_body".
+STAGE_PLAIN = {
+    "receive": "taking the email in",
+    "unpack": "opening the attachments",
+    "preflight": "checking the files",
+    "classify": "working out what each file is",
+    "analyze_body": "reading the email itself",
+    "decide": "deciding what to quote",
+    "redact": "removing the client and designer names",
+    "extract": "pulling out the line items",
+    "combine": "building the item folders",
+    "deliver": "uploading to Dropbox",
+    "verify": "checking what was delivered",
+    "cleanup": "tidying up",
+    "notify": "sending the alert",
 }
 
 
@@ -80,29 +98,54 @@ def fmt_bytes(n) -> str:
 
 
 def status_badge(run, deliveries: tuple[int, int] | None = None) -> dict:
+    """How far along, in plain words.
+
+    Returns text (what to call it), pct (0-100), bar (whether a bar makes
+    sense at all) and detail (what is happening right now). A run that never
+    started has no percentage worth drawing, which is why "Not an RFQ" and
+    our own alerts carry bar=False rather than a 0% bar that reads as stuck.
+    """
     st = run["status"]
+    total = len(STAGES) or 1
+    idx = run["stage_index"] or 0
+    pct = max(0, min(100, round(idx * 100 / total)))
+    stage = run["stage"] or ""
+    plain = STAGE_PLAIN.get(stage) or (STAGE_TITLES.get(stage, stage) or "").lower()
+
     if st == "running":
-        idx = run["stage_index"] or 1
-        title = STAGE_TITLES.get(run["stage"] or "", run["stage"] or "")
-        return {"text": f"Running ({idx}/{len(STAGES)})", "cls": "running", "detail": title}
-    mapping = {
-        "queued": ("Queued", "queued"),
-        "waiting_disk": ("Waiting for disk space", "waiting"),
-        "waiting_service": ("Waiting for service", "waiting"),
-        "awaiting_delivery": ("Delivering", "running"),
-        "done": ("Done", "done"),
-        "done_review": ("Done — needs review", "review"),
-        "skipped": ("Skipped", "skipped"),
-        "failed": ("Failed", "failed"),
-        "ignored": ("Ignored — own alert", "skipped"),
-    }
-    text, cls = mapping.get(st, (st, "queued"))
-    detail = ""
-    if st == "awaiting_delivery" and deliveries:
-        detail = f"{deliveries[0]}/{deliveries[1]} confirmed"
-    if st == "failed" and run["resolved"]:
-        text, cls = "Failed (resolved)", "resolved"
-    return {"text": text, "cls": cls, "detail": detail}
+        # 0% on a run that is visibly moving reads as stuck, so floor it at 1.
+        return {"text": "Running", "cls": "running", "pct": max(pct, 1), "bar": True,
+                "detail": plain}
+    if st == "queued":
+        return {"text": "Pending", "cls": "queued", "pct": 0, "bar": True,
+                "detail": "waiting its turn"}
+    if st in ("waiting_disk", "waiting_service"):
+        why = ("paused for disk space" if st == "waiting_disk"
+               else "paused until a service comes back")
+        return {"text": "Paused", "cls": "waiting", "pct": pct, "bar": True, "detail": why}
+    if st == "awaiting_delivery":
+        detail = (f"{deliveries[0]} of {deliveries[1]} files uploaded" if deliveries
+                  else "uploading to Dropbox")
+        return {"text": "Uploading", "cls": "running", "pct": max(pct, 80), "bar": True,
+                "detail": detail}
+    if st == "done":
+        return {"text": "Done", "cls": "done", "pct": 100, "bar": True, "detail": ""}
+    if st == "done_review":
+        return {"text": "Done - needs a look", "cls": "review", "pct": 100, "bar": True,
+                "detail": "delivered, but something is worth checking"}
+    if st == "failed":
+        if run["resolved"]:
+            return {"text": "Stopped - sorted out", "cls": "resolved", "pct": pct, "bar": True,
+                    "detail": plain}
+        return {"text": f"Stopped at {pct}%", "cls": "failed", "pct": pct, "bar": True,
+                "detail": (f"while {plain}" if plain else "")}
+    if st == "skipped":
+        return {"text": "Not an RFQ", "cls": "skipped", "pct": 0, "bar": False,
+                "detail": "nothing to process"}
+    if st == "ignored":
+        return {"text": "Ignored", "cls": "skipped", "pct": 0, "bar": False,
+                "detail": "one of our own alerts"}
+    return {"text": st, "cls": "queued", "pct": pct, "bar": False, "detail": ""}
 
 
 def display_name(addr: str | None) -> str:
@@ -146,7 +189,13 @@ def build_router(app_state) -> APIRouter:
 
     def current_user(request: Request) -> tuple[auth.User | None, dict | None]:
         sess = session_of(request)
-        return (auth.get_user(db, sess.get("uid")) if sess else None), sess
+        user = auth.get_user(db, sess.get("uid")) if sess else None
+        # OPEN_ACCESS (temporary, client meeting): no login required. Any visitor
+        # is treated as admin. Revert by restoring /data/pre_openaccess_console.py.
+        if user is None:
+            user = auth.User(id=0, email="open-access@local", role="admin")
+            sess = sess or {"csrf": ""}
+        return user, sess
 
     def need_login(request: Request) -> Response:
         if request.headers.get("hx-request"):
@@ -154,8 +203,17 @@ def build_router(app_state) -> APIRouter:
         nxt = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         return RedirectResponse(f"{root}/console/login?next={quote(nxt)}", status_code=303)
 
+    def live_issue_count() -> int:
+        """For the sidebar badge. Never worth a 500."""
+        try:
+            return issues.counts(db).get("live", 0)
+        except Exception:  # noqa: BLE001
+            return 0
+
     def render(request: Request, name: str, ctx: dict, *, user=None, sess=None, status_code: int = 200) -> HTMLResponse:
         base = {"request": request, "root": root, "user": user, "csrf": (sess or {}).get("csrf", ""),
+                "issue_live": live_issue_count(), "COMPONENTS": issues.COMPONENTS,
+                "SEVERITIES": issues.SEVERITIES, "STATUSES": issues.STATUSES,
                 "health": app_state.health.snapshot(), "mode": settings.pipeline_mode,
                 "retention_days": settings.retention_days,
                 "now": time.time()}
@@ -435,6 +493,7 @@ def build_router(app_state) -> APIRouter:
                             if run["finished_at"] and not run["purged_at"] else None),
             "is_active": run["status"] in ("queued", "running", "waiting_disk", "waiting_service", "awaiting_delivery"),
             "dropbox_url": (settings.dropbox_web_base + quote(run["output_path"])) if run["output_path"] else None,
+            "issue_rows": issues.listing(db, status="", run_id=run_id, limit=50),
         }
 
     @router.get("/console/runs/{run_id}", response_class=HTMLResponse)
@@ -554,6 +613,244 @@ def build_router(app_state) -> APIRouter:
             raise HTTPException(404, "run not found")
         mark_resolved(db, run_id, user.email)
         return _after_action(run_id, "Marked resolved.")
+
+    # -------------------------------------------- the maintainer's issue log
+    # Anyone signed in may file a report -- the person who notices the problem
+    # is rarely the person with admin. Changing its state stays with admins.
+    def check_post(request: Request, csrf_token: str) -> tuple[auth.User | None, Response | None]:
+        user, sess = current_user(request)
+        if not user:
+            return None, need_login(request)
+        if not auth.csrf_ok(sess, csrf_token):
+            return None, HTMLResponse("CSRF check failed. Reload the page and try again.", status_code=403)
+        return user, None
+
+    @router.get("/console/issues/export.json", include_in_schema=False)
+    def issues_export(request: Request, status: str = "live"):
+        """Every open report, its evidence and its run, in one object.
+
+        Declared before /console/issues/{issue_id} so the path matches here.
+        """
+        user, _ = current_user(request)
+        if not user:
+            return need_login(request)
+        if not user.is_admin:
+            return JSONResponse({"error": "admins only"}, status_code=403)
+        return JSONResponse(issues.export(db, status=status))
+
+    @router.get("/console/issues", response_class=HTMLResponse)
+    def issues_page(request: Request, status: str = "", component: str = ""):
+        user, sess = current_user(request)
+        if not user:
+            return need_login(request)
+        return render(request, "issues.html", {
+            "active_nav": "issues",
+            "rows": issues.listing(db, status=status or "live", component=component),
+            "counts": issues.counts(db), "per_component": issues.by_component(db),
+            "status": status or "live", "component": component,
+            "runs_recent": [{"id": r["id"], "project": r["project_name"], "subject": r["subject"],
+                             "received_at": r["received_at"]}
+                            for r in db.all("SELECT id, project_name, subject, received_at FROM runs"
+                                            " WHERE status NOT IN ('ignored') ORDER BY received_at DESC LIMIT 60")],
+        }, user=user, sess=sess)
+
+    @router.get("/console/issues/{issue_id}", response_class=HTMLResponse)
+    def issue_page(request: Request, issue_id: int, msg: str = ""):
+        user, sess = current_user(request)
+        if not user:
+            return need_login(request)
+        row = issues.get(db, issue_id)
+        if not row:
+            raise HTTPException(404, "report not found")
+        run = db.get_run(row["run_id"]) if row["run_id"] else None
+        return render(request, "issue_detail.html", {
+            "active_nav": "issues", "issue": row, "run": run, "flash": msg,
+            "fixes": assist.fixes_for(db, issue_id),
+            "llm_on": settings.llm_enabled,
+            "runs_recent": [{"id": r["id"], "project": r["project_name"], "subject": r["subject"],
+                             "received_at": r["received_at"]}
+                            for r in db.all("SELECT id, project_name, subject, received_at FROM runs"
+                                            " WHERE status != 'ignored'"
+                                            " ORDER BY received_at DESC LIMIT 60")],
+            "run_context": issues.run_context(db, row["run_id"]) if row["run_id"] else None,
+            "dropbox_url": ((settings.dropbox_web_base + quote(run["output_path"]))
+                            if run is not None and run["output_path"] else None),
+        }, user=user, sess=sess)
+
+    @router.post("/console/issues/new")
+    async def issue_new(request: Request, body: str = Form(""), subject: str = Form(""),
+                        run_id: str = Form(""), csrf_token: str = Form(""),
+                        shots: list[UploadFile] | None = File(None)):
+        """Three fields. The subject finds the email; the assistant does the rest.
+
+        No component picker and no severity picker: a maintainer who has just
+        seen something wrong should not have to classify it first. The
+        assistant fills both in while it reads the report.
+        """
+        user, err = check_post(request, csrf_token)
+        if err:
+            return err
+        uploads = [u for u in list(shots or []) if u is not None and u.filename]
+        if not body.strip() and not uploads:
+            return HTMLResponse("Say what went wrong, or attach a screenshot.", status_code=400)
+
+        run_id = (run_id or "").strip() or None
+        others: list[dict] = []
+        if run_id and not db.get_run(run_id):
+            return HTMLResponse("That email is not in the console.", status_code=400)
+        if not run_id and subject.strip():
+            found = assist.match_runs(db, subject)
+            if found:
+                run_id = found[0]["id"]
+                others = found[1:]
+
+        issue_id = issues.create(db, body=body, subject_text=subject,
+                                 reporter=user.email, run_id=run_id)
+        rejected = []
+        for up in uploads[:issues.MAX_FILES]:
+            res = issues.attach(db, settings, issue_id, filename=up.filename,
+                                content_type=up.content_type, data=await up.read())
+            if not res.get("ok"):
+                rejected.append(res.get("why", "an attachment was not saved"))
+        if others:
+            issues.add_note(db, issue_id, author="console", role="status",
+                            body="The subject also looked like: "
+                                 + "; ".join(f"{o['project_name'] or o['id']}" for o in others[:4])
+                                 + ". If the wrong one was picked, change it above.")
+        if run_id:
+            db.add_event(run_id, f"A problem was reported on this email (report #{issue_id})",
+                         stage="review", level="warn")
+
+        msg = "Report filed."
+        if settings.llm_enabled:
+            assist.start(db, settings, issue_id, requested_by=user.email)
+            msg += " Reading it now."
+        else:
+            msg += " The assistant is off (no API key in this container), so it is waiting for a person."
+        if rejected:
+            msg += " " + " ".join(rejected)
+        return RedirectResponse(f"{root}/console/issues/{issue_id}?msg={quote(msg)}", status_code=303)
+
+    @router.post("/console/issues/{issue_id}/relink")
+    def issue_relink(request: Request, issue_id: int, run_id: str = Form(""),
+                     csrf_token: str = Form("")):
+        """The subject matched the wrong email. Point it at the right one."""
+        user, err = check_post(request, csrf_token)
+        if err:
+            return err
+        if not issues.get(db, issue_id):
+            raise HTTPException(404, "report not found")
+        run_id = (run_id or "").strip()
+        if run_id and not db.get_run(run_id):
+            return HTMLResponse("That email is not in the console.", status_code=400)
+        db.update("issues", issue_id, run_id=run_id or None, updated_at=issues.now_iso())
+        issues.add_note(db, issue_id, author=user.email, role="status",
+                        body=f"Pointed this report at {run_id or 'no particular email'}.")
+        return RedirectResponse(f"{root}/console/issues/{issue_id}?msg={quote('Email changed.')}",
+                                status_code=303)
+
+    @router.post("/console/issues/{issue_id}/diagnose")
+    def issue_diagnose(request: Request, issue_id: int, csrf_token: str = Form("")):
+        """Read it again -- after the email was corrected, or more screenshots added."""
+        user, err = check_post(request, csrf_token)
+        if err:
+            return err
+        if not issues.get(db, issue_id):
+            raise HTTPException(404, "report not found")
+        if not settings.llm_enabled:
+            return HTMLResponse("The assistant is off: this container has no API key set.",
+                                status_code=503)
+        assist.start(db, settings, issue_id, requested_by=user.email)
+        return RedirectResponse(f"{root}/console/issues/{issue_id}?msg={quote('Reading it now.')}",
+                                status_code=303)
+
+    @router.get("/console/issues/{issue_id}/fix/{fix_id}", response_class=HTMLResponse)
+    def issue_fix_partial(request: Request, issue_id: int, fix_id: int):
+        """The proposal on its own, so the page can refresh just this while it thinks."""
+        user, sess = current_user(request)
+        if not user:
+            return need_login(request)
+        fix = assist.get_fix(db, fix_id)
+        if not fix or fix["issue_id"] != issue_id:
+            raise HTTPException(404, "proposal not found")
+        return render(request, "_issue_fix.html", {"fix": fix, "issue_id": issue_id},
+                      user=user, sess=sess)
+
+    @router.get("/console/issues/{issue_id}/fix/{fix_id}/patch.txt")
+    def issue_fix_patch(request: Request, issue_id: int, fix_id: int):
+        """The proposed change as text, for whoever is going to apply it."""
+        user, _ = current_user(request)
+        if not user:
+            return need_login(request)
+        fix = assist.get_fix(db, fix_id)
+        if not fix or fix["issue_id"] != issue_id:
+            raise HTTPException(404, "proposal not found")
+        return Response(assist.as_patch_text(fix), media_type="text/plain; charset=utf-8")
+
+    @router.post("/console/issues/{issue_id}/note")
+    def issue_note(request: Request, issue_id: int, body: str = Form(""), csrf_token: str = Form("")):
+        user, err = check_post(request, csrf_token)
+        if err:
+            return err
+        if not issues.get(db, issue_id):
+            raise HTTPException(404, "report not found")
+        if not body.strip():
+            return RedirectResponse(f"{root}/console/issues/{issue_id}", status_code=303)
+        issues.add_note(db, issue_id, author=user.email, body=body)
+        return RedirectResponse(f"{root}/console/issues/{issue_id}?msg={quote('Added.')}", status_code=303)
+
+    @router.post("/console/issues/{issue_id}/attach")
+    async def issue_attach(request: Request, issue_id: int, csrf_token: str = Form(""),
+                           shots: list[UploadFile] | None = File(None),
+                           voice: UploadFile | None = File(None)):
+        user, err = check_post(request, csrf_token)
+        if err:
+            return err
+        if not issues.get(db, issue_id):
+            raise HTTPException(404, "report not found")
+        uploads = [u for u in list(shots or []) if u is not None and u.filename]
+        if voice is not None and voice.filename:
+            uploads.append(voice)
+        said = []
+        for up in uploads[:issues.MAX_FILES]:
+            res = issues.attach(db, settings, issue_id, filename=up.filename,
+                                content_type=up.content_type, data=await up.read())
+            said.append(f"Added {res['name']}." if res.get("ok") else res.get("why", "not saved"))
+        return RedirectResponse(f"{root}/console/issues/{issue_id}?msg={quote(' '.join(said) or 'Nothing to add.')}",
+                                status_code=303)
+
+    @router.post("/console/issues/{issue_id}/status")
+    def issue_status(request: Request, issue_id: int, status: str = Form(...),
+                     resolution: str = Form(""), csrf_token: str = Form("")):
+        user, err = check_admin_post(request, csrf_token)
+        if err:
+            return err
+        if not issues.get(db, issue_id):
+            raise HTTPException(404, "report not found")
+        if status not in issues.STATUSES:
+            return HTMLResponse("Unknown status.", status_code=400)
+        issues.set_status(db, issue_id, status, resolution=resolution)
+        issues.add_note(db, issue_id, author=user.email, role="status",
+                        body=f"Marked \u201c{issues.STATUSES[status]}\u201d."
+                             + (f" {resolution.strip()}" if resolution.strip() else ""))
+        return RedirectResponse(f"{root}/console/issues/{issue_id}?msg={quote('Updated.')}", status_code=303)
+
+    @router.get("/console/issues/{issue_id}/files/{file_id}")
+    def issue_file(request: Request, issue_id: int, file_id: int):
+        user, _ = current_user(request)
+        if not user:
+            return need_login(request)
+        row = issues.file_row(db, issue_id, file_id)
+        if not row:
+            raise HTTPException(404, "attachment not found")
+        p = issues.resolve_path(settings, row)
+        if p is None:
+            raise HTTPException(404, "that attachment is no longer on disk")
+        ct = (row["content_type"] or "").lower()
+        if ct in issues.INLINE_TYPES:
+            return FileResponse(p, media_type=ct, content_disposition_type="inline")
+        return FileResponse(p, filename=row["filename"], media_type="application/octet-stream",
+                            content_disposition_type="attachment")
 
     return router
 

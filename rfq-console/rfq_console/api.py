@@ -12,14 +12,14 @@ from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from . import automail
 from .db import dumps, loads
 from .failures import StageFailure
-from .pipeline import notify
+from .pipeline import handnotes, notify
 from .pipeline.context import RunContext
 from .pipeline.deliver import INTERNAL_KINDS, NO_OVERWRITE_KINDS
 from .pipeline.unpack import sha256_file
@@ -356,6 +356,106 @@ def build_router(app_state) -> APIRouter:
             return {"ok": True, "status": "pending", "attempts": attempts}
         db.update("notifications", nid, status="sent", channel="n8n", sent_at=time.time(), error=None)
         return {"ok": True, "status": "sent"}
+
+    # ------------------------------------------- handwritten notes, read back
+    @router.post("/handnotes/apply", dependencies=[Depends(require_key)])
+    async def handnotes_apply(scan: UploadFile = File(...), sheet: UploadFile = File(...),
+                              project: str = Form(""), dropbox_path: str = Form(""),
+                              run_id: str = Form("")):
+        """n8n posts the new scan AND the sheet it just pulled from Dropbox.
+
+        The sheet that comes in is the one that goes back out, with the notes
+        added. The server never substitutes a copy of its own, so anything the
+        factory or the team typed into Dropbox since the run finished survives.
+        """
+        scan_bytes = await scan.read()
+        sheet_bytes = await sheet.read()
+        if not scan_bytes or not sheet_bytes:
+            raise HTTPException(400, "both a scan and a sheet are required")
+        import hashlib
+
+        digest = hashlib.sha256(scan_bytes).hexdigest()
+        project = (project or "").strip()
+
+        # The same scan twice is the same answer. n8n retries, and Dropbox can
+        # report a file more than once.
+        prior = db.one("SELECT * FROM handnote_jobs WHERE scan_sha256 = ? AND project = ?"
+                       " AND status IN ('working','ready','nothing','delivered')"
+                       " ORDER BY id DESC LIMIT 1",
+                       (digest, project))
+        if prior is not None:
+            note = ("this scan is still being read; keep polling the same job"
+                    if prior["status"] == "working"
+                    else "this scan has already been read; nothing was done again")
+            return {"job_id": prior["id"], "status": prior["status"], "repeat": True,
+                    "cells_changed": prior["cells_changed"],
+                    "poll": f"/api/handnotes/{prior['id']}", "note": note}
+
+        rid = (run_id or "").strip() or None
+        if not rid and project:
+            m = db.one("SELECT id FROM runs WHERE project_name = ? ORDER BY received_at DESC LIMIT 1",
+                       (project,))
+            rid = m["id"] if m else None
+
+        now = handnotes.now_iso_hn()
+        job_id = db.execute(
+            "INSERT INTO handnote_jobs (run_id, project, scan_name, scan_sha256, sheet_name,"
+            " dropbox_path, status, created_at, updated_at) VALUES (?,?,?,?,?,?,'working',?,?)",
+            (rid, project, scan.filename or "scan.pdf", digest, sheet.filename or "sheet.xlsx",
+             (dropbox_path or "").strip(), now, now))
+        d = handnotes.job_dir(settings, job_id)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "scan.pdf").write_bytes(scan_bytes)
+        (d / "sheet.xlsx").write_bytes(sheet_bytes)
+        handnotes.start_job(db, settings, job_id)
+        return {"job_id": job_id, "status": "working", "poll": f"/api/handnotes/{job_id}"}
+
+    @router.get("/handnotes/{job_id}", dependencies=[Depends(require_key)])
+    def handnotes_status(job_id: int):
+        row = db.one("SELECT * FROM handnote_jobs WHERE id = ?", (job_id,))
+        if row is None:
+            raise HTTPException(404, "no such job")
+        out = {"job_id": row["id"], "status": row["status"], "project": row["project"],
+               "run_id": row["run_id"], "scan": row["scan_name"], "pages": row["pages"],
+               "fixtures": row["fixtures"], "cells_changed": row["cells_changed"],
+               "model": row["model"], "took_s": row["took_s"], "error": row["error"],
+               "result": loads(row["result"], {})}
+        if row["status"] == "ready":
+            out["upload_this_sheet"] = f"/api/handnotes/{job_id}/sheet"
+            out["to_this_path"] = row["dropbox_path"]
+        return out
+
+    @router.get("/handnotes/{job_id}/sheet", dependencies=[Depends(require_key)])
+    def handnotes_sheet(job_id: int):
+        """The sheet with the notes in it, for n8n to put back where it came from."""
+        row = db.one("SELECT * FROM handnote_jobs WHERE id = ?", (job_id,))
+        if row is None:
+            raise HTTPException(404, "no such job")
+        if row["status"] not in ("ready", "delivered"):
+            raise HTTPException(409, f"this job is {row['status']}; there is nothing to upload")
+        path = handnotes.job_dir(settings, job_id) / "sheet.xlsx"
+        if not path.is_file():
+            raise HTTPException(404, "the updated sheet is no longer on disk")
+        name = Path(row["dropbox_path"]).name or row["sheet_name"] or "Factory Sheet.xlsx"
+        return FileResponse(path, filename=name,
+                            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    @router.post("/handnotes/{job_id}/uploaded", dependencies=[Depends(require_key)])
+    def handnotes_uploaded(job_id: int, body: DeliveredBody):
+        """n8n confirms the updated sheet is back in Dropbox."""
+        row = db.one("SELECT * FROM handnote_jobs WHERE id = ?", (job_id,))
+        if row is None:
+            raise HTTPException(404, "no such job")
+        if not body.ok:
+            db.update("handnote_jobs", job_id, error=body.error or "n8n could not upload the sheet",
+                      updated_at=handnotes.now_iso_hn())
+            return {"ok": True, "status": row["status"]}
+        db.update("handnote_jobs", job_id, status="delivered", updated_at=handnotes.now_iso_hn())
+        if row["run_id"]:
+            db.add_event(row["run_id"], f"Updated factory sheet put back in Dropbox "
+                                        f"({row['cells_changed']} cell(s) from handwritten notes)",
+                         stage="review")
+        return {"ok": True, "status": "delivered"}
 
     return router
 

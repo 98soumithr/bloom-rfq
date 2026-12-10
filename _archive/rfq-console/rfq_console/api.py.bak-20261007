@@ -1,0 +1,276 @@
+"""Machine API for n8n: ingest, deliveries, notifications. Auth: X-API-Key header."""
+from __future__ import annotations
+
+import hmac
+import secrets
+import shutil
+import sqlite3
+import time
+from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+from . import automail
+from .db import dumps
+from .failures import StageFailure
+from .pipeline import notify
+from .pipeline.context import RunContext
+from .pipeline.deliver import INTERNAL_KINDS
+from .pipeline.unpack import sha256_file
+
+CHUNK = 1024 * 1024
+DELIVERY_LEASE_S = 600
+
+
+class DeliveredBody(BaseModel):
+    ok: bool = True
+    error: str | None = None
+    # optional, additive: Dropbox's upload response {id, path_display, rev, size, content_hash};
+    # when present, the verify stage checks size and content_hash against the local file.
+    dropbox: dict | None = None
+
+
+class SentBody(BaseModel):
+    ok: bool = True
+    error: str | None = None
+
+
+def read_header_block(path: Path, limit: int = 512 * 1024) -> bytes:
+    """Read only the RFC822 header block (up to the first blank line)."""
+    out = bytearray()
+    with path.open("rb") as fh:
+        for line in fh:
+            out += line
+            if line in (b"\r\n", b"\n") or len(out) > limit:
+                break
+    return bytes(out)
+
+
+def new_run_id() -> str:
+    return datetime.now(timezone.utc).strftime("r%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+
+
+def build_router(app_state) -> APIRouter:
+    settings = app_state.settings
+    db = app_state.db
+    router = APIRouter(prefix=f"{settings.root_path}/api")
+
+    def require_key(request: Request) -> None:
+        key = request.headers.get("x-api-key", "")
+        if not settings.ingest_api_key or not hmac.compare_digest(key.encode(), settings.ingest_api_key.encode()):
+            raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
+
+    @router.post("/ingest", dependencies=[Depends(require_key)])
+    async def ingest(eml: UploadFile, gmail_id: str | None = Form(None), gmail_label_ids: str | None = Form(None)):
+        settings.ensure_dirs()
+        tmp = settings.incoming_dir / f"{secrets.token_hex(8)}.eml"
+        size = 0
+        try:
+            with tmp.open("wb") as out:
+                while True:
+                    chunk = await eml.read(CHUNK)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > settings.max_eml_bytes:
+                        raise HTTPException(status_code=413, detail=f"email larger than {settings.max_eml_bytes} bytes")
+                    out.write(chunk)
+            if size == 0:
+                raise HTTPException(status_code=400, detail="empty eml")
+            headers = BytesParser(policy=policy.default).parsebytes(read_header_block(tmp), headersonly=True)
+            sha = sha256_file(tmp)
+            message_id = str(headers.get("Message-ID", "") or "").strip() or f"sha256:{sha}"
+            existing = db.one("SELECT id, status FROM runs WHERE message_id = ?", (message_id,))
+            if existing:
+                tmp.unlink(missing_ok=True)
+                return JSONResponse({"run_id": existing["id"], "status": existing["status"], "duplicate": True})
+            gid = (gmail_id or "").strip()[:64] or None
+            glabels = (gmail_label_ids or "").strip()[:500] or None
+            auto_kind = automail.classify(headers, settings.alert_from)
+            run_id = new_run_id()
+            if auto_kind == "own_alert":
+                return record_own_alert(run_id, message_id, headers, size, sha, gid, glabels)
+            run_dir = settings.runs_dir / run_id
+            run_dir.mkdir(parents=True)
+            shutil.move(str(tmp), run_dir / "email.eml")
+
+            def h(name: str) -> str:
+                try:
+                    return str(headers.get(name, "") or "")
+                except Exception:
+                    return ""
+
+            try:
+                with db.tx() as conn:  # run row + receive stage in one transaction (the worker may claim at once)
+                    conn.execute(
+                        """INSERT INTO runs (id, message_id, received_at, subject, from_addr, to_addr, email_date,
+                               eml_bytes, eml_sha256, status, stage, stage_index, queued_at, pipeline_mode,
+                               gmail_id, gmail_label_ids, auto_mail)
+                           VALUES (?,?,?,?,?,?,?,?,?, 'queued', 'receive', 1, ?, ?, ?, ?, ?)""",
+                        (run_id, message_id, datetime.now(timezone.utc).isoformat(timespec="seconds"), h("Subject"),
+                         h("From"), h("To"), h("Date"), size, sha, time.time(), settings.pipeline_mode,
+                         gid, glabels, auto_kind),
+                    )
+                    now = time.time()
+                    conn.execute("""INSERT INTO stages (run_id, stage, status, started_at, finished_at, summary, attempts)
+                                    VALUES (?, 'receive', 'ok', ?, ?, ?, 1)""",
+                                 (run_id, now, now, f"{size / 1024:,.0f} KB stored"))
+            except sqlite3.IntegrityError:  # same Message-ID raced in
+                shutil.rmtree(run_dir, ignore_errors=True)
+                row = db.one("SELECT id, status FROM runs WHERE message_id = ?", (message_id,))
+                return JSONResponse({"run_id": row["id"], "status": row["status"], "duplicate": True})
+            db.add_event(run_id, f"Received from n8n ({size / 1024:,.0f} KB), Message-ID {message_id[:120]}"
+                         + (f", Gmail id {gid}" if gid else ""), stage="receive")
+            if auto_kind:
+                db.add_event(run_id, f"This email is {automail.LABELS[auto_kind]}: it is analysed and listed, "
+                             "but no alert will be sent for it", stage="receive", level="warn")
+            if app_state.worker:
+                app_state.worker.wake()
+            return JSONResponse({"run_id": run_id, "status": "queued", "duplicate": False}, status_code=202)
+        finally:
+            tmp.unlink(missing_ok=True)
+            await eml.close()
+
+    def record_own_alert(run_id, message_id, headers, size, sha, gid, glabels) -> JSONResponse:
+        """Our own alert came back through intake: a lightweight 'ignored' record, nothing else.
+        The email itself is not kept, no stage runs and no alert is queued (that would loop)."""
+        def h(name: str) -> str:
+            try:
+                return str(headers.get(name, "") or "")
+            except Exception:
+                return ""
+        now = time.time()
+        marker = h("X-RFQ-Console") or f"Auto-Submitted: {h('Auto-Submitted')}"
+        try:
+            db.execute(
+                """INSERT INTO runs (id, message_id, received_at, subject, from_addr, to_addr, email_date, eml_bytes,
+                       eml_sha256, status, reason_code, reason, queued_at, finished_at, pipeline_mode, gmail_id,
+                       gmail_label_ids, auto_mail)
+                   VALUES (?,?,?,?,?,?,?,?,?, 'ignored', 'own_alert', ?, ?, ?, ?, ?, ?, 'own_alert')""",
+                (run_id, message_id, datetime.now(timezone.utc).isoformat(timespec="seconds"), h("Subject"), h("From"),
+                 h("To"), h("Date"), size, sha, f"Ignored: this is one of rfq-console's own alert emails ({marker}).",
+                 now, now, settings.pipeline_mode, gid, glabels))
+        except sqlite3.IntegrityError:
+            row = db.one("SELECT id, status FROM runs WHERE message_id = ?", (message_id,))
+            return JSONResponse({"run_id": row["id"], "status": row["status"], "duplicate": True})
+        return JSONResponse({"run_id": run_id, "status": "ignored", "duplicate": False, "ignored": "own_alert"})
+
+    @router.get("/runs/{run_id}", dependencies=[Depends(require_key)])
+    def run_status(run_id: str):
+        run = db.get_run(run_id)
+        if not run:
+            raise HTTPException(404, "run not found")
+        return {k: run[k] for k in ("id", "status", "stage", "decision", "reason_code", "reason", "project_name",
+                                    "item_count", "output_path", "purged_at")}
+
+    # ---------------------------------------------------------------- deliveries
+    @router.get("/deliveries/pending", dependencies=[Depends(require_key)])
+    def deliveries_pending(limit: int = 50):
+        now = time.time()
+        rows = db.all(
+            """SELECT d.* FROM deliveries d JOIN runs r ON r.id = d.run_id
+               WHERE r.status = 'awaiting_delivery' AND d.status = 'pending' AND COALESCE(d.next_attempt_at, 0) <= ?
+               ORDER BY r.queued_at, d.id LIMIT ?""", (now, min(limit, 200)))
+        base = f"{settings.api_base_url or settings.console_base_url}{settings.root_path}/api/runs"
+        out = []
+        for r in rows:
+            db.update("deliveries", r["id"], next_attempt_at=now + DELIVERY_LEASE_S)  # lease
+            out.append({"run_id": r["run_id"], "file_id": r["id"], "kind": r["kind"], "dropbox_path": r["dropbox_path"],
+                        "download_url": f"{base}/{r['run_id']}/files/{r['id']}", "bytes": r["bytes"],
+                        "sha256": r["sha256"], "oversize": bool(r["oversize"]), "attempt": r["attempts"] + 1,
+                        # additive (see docs/N8N_CONTRACT.md): upload with Dropbox mode=overwrite, autorename off;
+                        # `internal` files go to "<Project>/_INTERNAL - do not send/".
+                        "mode": "overwrite", "internal": r["kind"] in INTERNAL_KINDS,
+                        "content_hash": r["content_hash"]})
+        return {"files": out, "count": len(out)}
+
+    @router.get("/runs/{run_id}/files/{file_id}", dependencies=[Depends(require_key)])
+    def download_delivery(run_id: str, file_id: int):
+        row = db.one("SELECT * FROM deliveries WHERE id = ? AND run_id = ?", (file_id, run_id))
+        if not row:
+            raise HTTPException(404, "file not found")
+        path = (settings.runs_dir / run_id / row["local_path"]).resolve()
+        if not str(path).startswith(str((settings.runs_dir / run_id).resolve())) or not path.exists():
+            raise HTTPException(404, "file missing on disk")
+        return FileResponse(path, filename=Path(row["dropbox_path"]).name, media_type="application/octet-stream",
+                            headers={"X-Content-SHA256": row["sha256"], "X-Dropbox-Path": quote(row["dropbox_path"])})
+
+    @router.post("/runs/{run_id}/files/{file_id}/delivered", dependencies=[Depends(require_key)])
+    def delivered(run_id: str, file_id: int, body: DeliveredBody):
+        row = db.one("SELECT * FROM deliveries WHERE id = ? AND run_id = ?", (file_id, run_id))
+        if not row:
+            raise HTTPException(404, "file not found")
+        run = db.get_run(run_id)
+        now = time.time()
+        if row["status"] == "delivered":
+            return {"ok": True, "status": "delivered", "already": True}
+        if body.ok:
+            db.update("deliveries", file_id, status="delivered", delivered_at=now, last_error=None,
+                      dropbox_meta=dumps(body.dropbox) if body.dropbox else None)
+            db.add_event(run_id, f"Uploaded to Dropbox: {row['dropbox_path']}", stage="deliver")
+        else:
+            attempts = row["attempts"] + 1
+            err = (body.error or "unknown error")[:500]
+            if attempts <= settings.delivery_max_retries:
+                delay = settings.delivery_backoff_s[min(attempts - 1, len(settings.delivery_backoff_s) - 1)]
+                db.update("deliveries", file_id, status="pending", attempts=attempts, last_error=err,
+                          next_attempt_at=now + delay)
+                db.add_event(run_id, f"Upload failed ({err}); retry {attempts}/{settings.delivery_max_retries} "
+                             f"in {delay // 60 or 1} min: {row['dropbox_path']}", stage="deliver", level="warn")
+                return {"ok": True, "status": "retry_scheduled", "retry_in_s": delay}
+            db.update("deliveries", file_id, status="failed", attempts=attempts, last_error=err)
+            if run and run["status"] == "awaiting_delivery":
+                from .worker import Worker
+
+                db.set_stage(run_id, "deliver", "failed", finished=True, summary=f"upload failed: {row['dropbox_path']}")
+                backoff = ", ".join(f"{d // 60 or 1} min" for d in settings.delivery_backoff_s[:settings.delivery_max_retries])
+                Worker(settings, db).handle_failure(
+                    RunContext(settings, db, run_id), "deliver",
+                    StageFailure("delivery_failed",
+                                 f"n8n could not upload {row['dropbox_path']!r} to Dropbox: {err}",
+                                 tried=[f"Retried the upload {settings.delivery_max_retries} times with back-off ({backoff})"]))
+            return {"ok": True, "status": "failed"}
+        remaining = db.one("SELECT COUNT(*) AS n FROM deliveries WHERE run_id = ? AND status != 'delivered'", (run_id,))["n"]
+        if remaining == 0 and run and run["status"] == "awaiting_delivery":
+            total = db.one("SELECT COUNT(*) AS n FROM deliveries WHERE run_id = ?", (run_id,))["n"]
+            db.set_stage(run_id, "deliver", "ok", finished=True, summary=f"{total} file(s) confirmed in Dropbox")
+            db.update_run(run_id, status="queued", queued_at=now)
+            db.add_event(run_id, "All files confirmed by n8n", stage="deliver")
+            if app_state.worker:
+                app_state.worker.wake()
+        return {"ok": True, "status": "delivered", "remaining": remaining}
+
+    # ---------------------------------------------------------------- notifications
+    @router.get("/notifications/pending", dependencies=[Depends(require_key)])
+    def notifications_pending(limit: int = 50):
+        rows = notify.pending(db, min(limit, 200), settings)
+        return {"notifications": [notify.to_json(settings, r) for r in rows], "count": len(rows)}
+
+    @router.post("/notifications/{nid}/sent", dependencies=[Depends(require_key)])
+    def notification_sent(nid: int, body: SentBody | None = None):
+        row = db.one("SELECT * FROM notifications WHERE id = ?", (nid,))
+        if not row:
+            raise HTTPException(404, "notification not found")
+        if row["status"] == "sent":
+            return {"ok": True, "status": "sent", "already": True}
+        if body is not None and not body.ok:
+            attempts = (row["attempts"] or 0) + 1
+            err = (body.error or "send failed")[:500]
+            if attempts >= settings.notify_max_attempts:
+                db.update("notifications", nid, error=err, attempts=attempts, status="failed")
+                db.add_event(row["run_id"], f"Alert could not be sent after {attempts} attempts; given up: {err}",
+                             stage="notify", level="error")
+                return {"ok": True, "status": "failed", "attempts": attempts}
+            db.update("notifications", nid, error=err, attempts=attempts)
+            return {"ok": True, "status": "pending", "attempts": attempts}
+        db.update("notifications", nid, status="sent", channel="n8n", sent_at=time.time(), error=None)
+        return {"ok": True, "status": "sent"}
+
+    return router
+

@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% set active_nav = 'issues' %}
+{% block title %}Problems{% endblock %}
+{% block crumbs %}<span class="crumb-current">Problems</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Problems</h1>
+    <p class="muted">Something came out wrong? Say which part and show it. Nothing here changes the pipeline &mdash; it records what the team needs to look at.</p>
+  </div>
+</div>
+
+<div class="kpis">
+  <div class="kpi">
+    <div class="kpi-top"><span class="kpi-label">Open</span></div>
+    <div class="kpi-value">{{ counts.open }}</div>
+    <div class="kpi-sub">nobody has looked yet</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-top"><span class="kpi-label">Looked at</span></div>
+    <div class="kpi-value">{{ counts.ack }}</div>
+    <div class="kpi-sub">being worked on</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-top"><span class="kpi-label">Fixed</span></div>
+    <div class="kpi-value">{{ counts.fixed }}</div>
+    <div class="kpi-sub">and proven by a re-run</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-top"><span class="kpi-label">Reports in total</span></div>
+    <div class="kpi-value">{{ counts.total }}</div>
+    <div class="kpi-sub">all time</div>
+  </div>
+</div>
+
+<details class="card new-issue" {% if not rows %}open{% endif %}>
+  <summary><span class="ni-title">Report a problem</span><span class="muted small">takes a minute</span></summary>
+  <div class="card-body">{% include "_issue_form.html" %}</div>
+</details>
+
+<div class="card table-card">
+  <nav class="tabs" aria-label="Filter reports">
+    <a href="{{ root }}/console/issues?status=live{% if component %}&component={{ component }}{% endif %}" class="filter tab {% if status == 'live' %}active{% endif %}">Still open <span class="count">{{ counts.live }}</span></a>
+    {% for key, label in STATUSES.items() %}
+    <a href="{{ root }}/console/issues?status={{ key }}{% if component %}&component={{ component }}{% endif %}" class="filter tab {% if status == key %}active{% endif %}">{{ label }} <span class="count">{{ counts[key] }}</span></a>
+    {% endfor %}
+  </nav>
+
+  <div class="comp-filter">
+    <a href="{{ root }}/console/issues?status={{ status }}" class="comp-pill {% if not component %}active{% endif %}">All parts</a>
+    {% for key, pair in COMPONENTS.items() %}
+    <a href="{{ root }}/console/issues?status={{ status }}&component={{ key }}" class="comp-pill {% if component == key %}active{% endif %}">{{ pair[0] }}{% if per_component.get(key) %} <span class="count">{{ per_component[key] }}</span>{% endif %}</a>
+    {% endfor %}
+  </div>
+
+  <ul class="issue-list">
+  {% for r in rows %}
+    <li class="issue-row sev-{{ r.severity }} st-{{ r.status }}">
+      <a class="issue-link" href="{{ root }}/console/issues/{{ r.id }}">
+        <div class="issue-main">
+          <div class="issue-top">
+            <span class="comp-tag">{{ r.component_name }}</span>
+            <span class="sev-tag sev-{{ r.severity }}">{{ SEVERITIES[r.severity].split(' — ')[0] }}</span>
+            <span class="st-tag st-{{ r.status }}">{{ STATUSES[r.status] }}</span>
+            {% if r.n_files %}<span class="tag" title="{{ r.n_files }} attachment(s)">{{ r.n_files }} attached</span>{% endif %}
+          </div>
+          <div class="issue-body">{{ (r.title or r.body or '(no description)')[:220] }}</div>
+          <div class="tiny muted">
+            {% if r.project_name %}{{ r.project_name }} &middot; {% elif r.run_id %}{{ r.run_id }} &middot; {% endif %}
+            reported by {{ r.reporter or 'someone' }} on <time datetime="{{ r.created_at }}" data-local>{{ r.created_at|fmt_time }}</time>
+          </div>
+        </div>
+        <span class="issue-no mono">#{{ r.id }}</span>
+      </a>
+    </li>
+  {% else %}
+    <li class="empty">
+      <div class="empty-title">{% if status == 'live' %}Nothing open{% else %}No reports here{% endif %}</div>
+      <div class="empty-sub">Use &ldquo;Report a problem&rdquo; above, or the button on any email&rsquo;s page.</div>
+    </li>
+  {% endfor %}
+  </ul>
+</div>
+{% endblock %}

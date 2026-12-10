@@ -154,8 +154,14 @@ class ExtractionClient:
 
 
 def looks_like_oom(error: str) -> bool:
+    import re
     e = (error or "").lower()
-    return any(k in e for k in ("memoryerror", "out of memory", "oom", "killed", "exit code 137", "cannot allocate"))
+    # Multi-word signals are specific enough to match as substrings.
+    if any(k in e for k in ("memoryerror", "out of memory", "exit code 137", "cannot allocate", "oomkilled")):
+        return True
+    # Bare "oom" / "killed" must be WHOLE WORDS: "oom" matched inside "Boardroom"
+    # and "killed" inside "skilled", mislabelling ordinary errors as memory kills.
+    return bool(re.search(r"\b(oom|killed)\b", e))
 
 
 def looks_like_restart(error: str) -> bool:

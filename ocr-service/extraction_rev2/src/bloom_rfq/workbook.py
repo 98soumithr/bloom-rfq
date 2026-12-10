@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from copy import copy
 from io import BytesIO
 from pathlib import Path
@@ -12,24 +13,27 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.pagebreak import Break
 
 from .assets import workbook_ready_image
-from .contract import ALWAYS_BLANK_KEYS, COLUMNS, FACTORY_COLUMN_COUNT
+from .contract import ALWAYS_BLANK_KEYS, COLUMNS, FACTORY_COLUMN_COUNT, SHEET_COLUMNS
 from .normalize import uppercase_export
 from .schema import ExtractionResult
 
 
 HEADER_ROW = 10
 FIRST_DATA_ROW = 11
-TEMPLATE_TERMS_START = 54
-TEMPLATE_TERMS_END = 57
+TEMPLATE_TERMS_START = 23
+TEMPLATE_TERMS_END = 24
 HEADER_BLUE = "5B9BD5"
 EDITABLE_YELLOW = "FFD966"
 
 # Column positions come from the contract so adding a column never needs
 # hand-edited numbers here.
-COL = {spec.key: index for index, spec in enumerate(COLUMNS, 1)}
+COL = {spec.key: index for index, spec in enumerate(SHEET_COLUMNS, 1)}
 LAST_COL = FACTORY_COLUMN_COUNT
 LAST_LETTER = get_column_letter(LAST_COL)
-EDITABLE_KEYS = ("model_room_cost", "remarks", "unit_cost", "tooling_cost")
+EDITABLE_KEYS = ("model_room_cost", "remarks", "unit_cost", "tooling_cost", "mr_qty")
+# Written in Bloom's exact wording, including the lower-case "c" of cUL /
+# cETL, so these are never passed through uppercase_export().
+CANONICAL_CASE_KEYS = ("dimmable", "ul_etl", "cul_cetl")
 EDITABLE_COLS = tuple(COL[key] for key in EDITABLE_KEYS)
 
 
@@ -39,12 +43,68 @@ def _total_formula(row: int) -> str:
     tooling = get_column_letter(COL["tooling_cost"])
     return (
         f'=IF(OR(NOT(ISNUMBER({qty}{row})),NOT(ISNUMBER({unit}{row}))),"",'
-        f"{qty}{row}*{unit}{row}+{tooling}{row})"
+        f"{qty}{row}*{unit}{row}+N({tooling}{row}))"
     )
+
+
+def _unit_total_formula(row: int) -> str:
+    """Total including tooling, divided back out per unit. Bloom's formula."""
+    qty = get_column_letter(COL["quantity"])
+    total = get_column_letter(COL["total"])
+    return f'=IF({total}{row}="","",{total}{row}/{qty}{row})'
 
 
 class WorkbookBuildError(RuntimeError):
     pass
+
+
+# ---------------------------------------------------------------- patch93
+# A contact detail reaching the factory copy is the one failure mode with no
+# recovery: the factory now has the designer's phone number. Jordan found a
+# design firm's number in Summit House's NOTES on 9 Nov.
+#
+# Two layers. Every extracted text cell is scrubbed as it is written, and the
+# finished sheet is rescanned before it is saved; a survivor raises rather
+# than ships. The second layer exists because the first depends on a list of
+# columns, and a column added later could quietly fall outside it.
+CONTACT_PATTERNS = (
+    (re.compile(r"\b(?:USA|UK|CAN)?\s*\(?P\)?\s*[:.]?\s*"
+                r"(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b", re.I), "phone"),
+    (re.compile(r"(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b"), "phone"),
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]{2,}"), "email"),
+    (re.compile(r"\b(?:https?://|www\.)\S+", re.I), "url"),
+    (re.compile(r"\b[\w-]{2,}\.(?:COM|NET|ORG|CO|IO)\b", re.I), "domain"),
+    (re.compile(r"\b\d{1,5}\s+[A-Z0-9][A-Z0-9.' -]{2,30}\s+"
+                r"(?:STREET|ST|AVENUE|AVE|ROAD|RD|BOULEVARD|BLVD|DRIVE|DR|LANE|LN|"
+                r"SUITE|STE|FLOOR|FL)\b\.?", re.I), "address"),
+)
+
+
+def strip_contacts(value):
+    """Return (clean_value, [(kind, hit), ...]). Non-strings pass through."""
+    if not isinstance(value, str) or not value.strip():
+        return value, []
+    found = []
+    scrubbed = value
+    for pattern, kind in CONTACT_PATTERNS:
+        for hit in pattern.findall(scrubbed):
+            found.append((kind, hit if isinstance(hit, str) else str(hit)))
+        scrubbed = pattern.sub(" ", scrubbed)
+    if not found:
+        return value, []
+    return re.sub(r"\s{2,}", " ", scrubbed).strip(" ;,.-") or None, found
+
+
+class ContactLeak(WorkbookBuildError):
+    """A contact detail survived into the finished factory sheet."""
+
+
+# Every on-sheet column that can carry free text written by combine().
+# Derived from the contract, so a column move cannot reopen the hole.
+SCRUBBABLE_KEYS = tuple(
+    c.key for c in SHEET_COLUMNS if c.source == "spec" and c.kind == "text"
+)
+SCRUB_COLS = frozenset(COL[k] for k in SCRUBBABLE_KEYS)
 
 
 def _excel_literal(value):
@@ -117,14 +177,17 @@ def _copy_terms(template_ws, ws, target_start: int) -> int:
 def _data_style_source(template_ws, key: str):
     source_by_key = {
         "image": "A12",
-        "quantity": "J12",
-        "unit_cost": "K12",
-        "tooling_cost": "L12",
-        "total": "M12",
-        "model_room_cost": "R12",
-        "remarks": "S12",
+        "quantity": "R12",
+        "unit_cost": "S12",
+        "tooling_cost": "T12",
+        "total": "U12",
+        "unit_total": "V12",
+        "mr_qty": "W12",
+        "model_room_cost": "X12",
+        "remarks": "Y12",
     }
-    return template_ws[source_by_key.get(key, "I12")]
+    # J is the generic wrapped-text body cell in the new layout.
+    return template_ws[source_by_key.get(key, "J12")]
 
 
 
@@ -144,6 +207,15 @@ def build_factory_workbook(
     template_path, output_path = Path(template_path), Path(output_path)
     if not template_path.exists():
         raise WorkbookBuildError(f"template not found: {template_path}")
+    # patch93: rev2_api catches an extract() exception, builds a workbook from
+    # an empty ExtractionResult and still reports status=done; verify() then
+    # returned ok=True because its per-row loop was an empty range. REICH
+    # shipped that way: two images, no fixture rows. Fail instead.
+    if not result.fixtures:
+        raise WorkbookBuildError(
+            "extraction produced zero fixtures; refusing to build a factory "
+            "sheet that would ship empty and verify as passing"
+        )
     source_wb = openpyxl.load_workbook(template_path)
     template_ws = source_wb.active
 
@@ -166,7 +238,7 @@ def build_factory_workbook(
     if vendor_name:
         ws["F2"] = str(vendor_name).upper()
 
-    for index, spec in enumerate(COLUMNS, 1):
+    for index, spec in enumerate(SHEET_COLUMNS, 1):
         letter = get_column_letter(index)
         ws.column_dimensions[letter].width = spec.width
         cell = ws.cell(HEADER_ROW, index, spec.header)
@@ -178,19 +250,30 @@ def build_factory_workbook(
         cell.font = header_font
     ws.row_dimensions[HEADER_ROW].height = max(72, template_ws.row_dimensions[HEADER_ROW].height or 72)
 
+    _stripped = []
+
+    def _scrubbed(value, index, row, log):
+        """patch93: remove any contact detail before the cell is written."""
+        if index not in SCRUB_COLS:
+            return value
+        clean, hits = strip_contacts(value)
+        for kind, hit in hits:
+            log.append(f"{get_column_letter(index)}{row} {kind}: {hit}")
+        return clean
+
     image_dir = output_path.parent / f"{output_path.stem}_images"
     for offset, fixture in enumerate(result.fixtures):
         row = FIRST_DATA_ROW + offset
         flat = fixture.flat_values()
         estimated_lines = 1
-        for spec in COLUMNS:
+        for spec in SHEET_COLUMNS:
             value = flat.get(spec.key)
             if isinstance(value, str) and value:
                 estimated_lines = max(estimated_lines, value.count("\n") + 1, int(len(value) / max(10, spec.width * 0.8)) + 1)
         # Excel's maximum row height is 409.5 points. Use nearly all of it so
         # wrapped descriptions/notes remain visible instead of being clipped.
         ws.row_dimensions[row].height = min(408, max(90 if fixture.image_path else 54, estimated_lines * 14 + 20))
-        for index, spec in enumerate(COLUMNS, 1):
+        for index, spec in enumerate(SHEET_COLUMNS, 1):
             cell = ws.cell(row, index)
             _copy_style(_data_style_source(template_ws, spec.key), cell)
             cell.alignment = Alignment(vertical="top", wrap_text=True)
@@ -202,12 +285,19 @@ def build_factory_workbook(
             if spec.key == "total":
                 cell.value = _total_formula(row)
                 cell.number_format = '$#,##0.00'
+            elif spec.key == "unit_total":
+                cell.value = _unit_total_formula(row)
+                cell.number_format = '$#,##0.00'
             elif spec.key in ALWAYS_BLANK_KEYS:
                 cell.value = None
             elif spec.key == "image":
                 cell.value = None
+            elif spec.key in CANONICAL_CASE_KEYS:
+                cell.value = _excel_literal(
+                    _scrubbed(flat.get(spec.key), index, row, _stripped))
             else:
-                cell.value = _excel_literal(uppercase_export(flat.get(spec.key)))
+                cell.value = _excel_literal(
+                    _scrubbed(uppercase_export(flat.get(spec.key)), index, row, _stripped))
             if spec.key == "quantity":
                 cell.number_format = '"LAMP QUANTITY "0' if _uses_lamp_quantity_fallback(fixture) else "0"
             elif spec.kind == "currency":
@@ -274,9 +364,28 @@ def build_factory_workbook(
     ws.protection.sheet = True
     ws.protection.enable()
 
+    # patch93: the strip above is the cure; this is the proof. Only the
+    # extracted data rows are scanned -- the template's own header and terms
+    # text is Bloom's own and belongs there.
+    _residue = []
+    for _row in range(FIRST_DATA_ROW, last_data_row + 1):
+        for _col in range(1, LAST_COL + 1):
+            _val = ws.cell(_row, _col).value
+            if not isinstance(_val, str) or _val.startswith(("=", "'=")):
+                continue
+            for _kind, _hit in strip_contacts(_val)[1]:
+                _residue.append(
+                    f"{get_column_letter(_col)}{_row} {_kind}: {_hit}")
+    if _residue:
+        raise ContactLeak(
+            f"{output_path}: contact details present in the finished sheet - "
+            + "; ".join(_residue[:8]))
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(output_path)
-    return verify_factory_workbook(output_path, len(result.fixtures))
+    _report = verify_factory_workbook(output_path, len(result.fixtures))
+    _report["contacts_stripped"] = _stripped
+    return _report
 
 
 def verify_factory_workbook(path: str | Path, expected_fixtures: int) -> dict[str, object]:
@@ -288,7 +397,7 @@ def verify_factory_workbook(path: str | Path, expected_fixtures: int) -> dict[st
     if ws.max_column != FACTORY_COLUMN_COUNT:
         problems.append(f"factory output must contain exactly {LAST_COL} columns (A:{LAST_LETTER})")
     headers = [ws.cell(HEADER_ROW, index).value for index in range(1, LAST_COL + 1)]
-    expected_headers = [column.header for column in COLUMNS]
+    expected_headers = [column.header for column in SHEET_COLUMNS]
     if headers != expected_headers:
         problems.append(f"{LAST_COL}-column header contract does not match")
     last_data_row = FIRST_DATA_ROW + expected_fixtures - 1
@@ -308,6 +417,8 @@ def verify_factory_workbook(path: str | Path, expected_fixtures: int) -> dict[st
                 problems.append(f"{key} must ship blank at row {row}")
         if ws.cell(row, COL["total"]).value != _total_formula(row):
             problems.append(f"bad total formula at {get_column_letter(COL['total'])}{row}")
+        if ws.cell(row, COL["unit_total"]).value != _unit_total_formula(row):
+            problems.append(f"bad unit total formula at {get_column_letter(COL['unit_total'])}{row}")
     if ws.page_setup.fitToWidth != 1 or ws.page_setup.fitToHeight != 0:
         problems.append("print pagination must be one page wide and unlimited pages tall")
     if ws.page_setup.scale is not None:
@@ -319,6 +430,19 @@ def verify_factory_workbook(path: str | Path, expected_fixtures: int) -> dict[st
     for column in (EDITABLE_COLS if expected_fixtures else ()):
         if ws.cell(FIRST_DATA_ROW, column).protection.locked:
             problems.append(f"editable factory column {get_column_letter(column)} is locked")
+    # patch93: an empty sheet used to pass, because every per-row check above
+    # sits inside an empty range when expected_fixtures is 0.
+    if expected_fixtures <= 0:
+        problems.append("factory sheet has no fixture rows; nothing was verified")
+    for row in range(FIRST_DATA_ROW, FIRST_DATA_ROW + max(0, expected_fixtures)):
+        for column in range(1, FACTORY_COLUMN_COUNT + 1):
+            value = ws.cell(row, column).value
+            if not isinstance(value, str) or value.startswith(("=", "'=")):
+                continue
+            for kind, hit in strip_contacts(value)[1]:
+                problems.append(
+                    f"contact detail ({kind}) at "
+                    f"{get_column_letter(column)}{row}: {hit}")
     return {
         "path": str(path),
         "fixtures": expected_fixtures,

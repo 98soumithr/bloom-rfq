@@ -1,0 +1,529 @@
+"""Handwritten notes, read back off a scan and appended into the factory sheet.
+
+The team downloads the factory sheet and the specs, prints them, marks them up
+by hand in red or blue ink, scans them, and drops the scan into the project's
+HANDWRITTEN NOTES folder. This reads those marks and puts them back in the
+sheet.
+
+The prompt, the sixteen columns and the printed-text guards are carried over
+verbatim from extract_handwritten.py v4, which was tuned against Tresind DC,
+SOCO and Hamilton Vancouver in September -- 22 fixtures, 12 printed-text leaks
+caught. That tuning is the valuable part and is not re-litigated here. What
+changed is only how a page becomes an image: pypdfium2, which the console
+already has, instead of poppler and pdf2image, which it does not. That removes
+the cross-container dependency on /opt/extract_handwritten.py, which was
+started by hand and lost on every restart.
+
+Appending, not replacing: a cell that already says "polished nickel" and is
+annotated "antique brass" ends up holding both. Decided 12 Oct. It means a
+misread adds noise instead of destroying a correct value, and it means
+re-uploading the same scan must not double up -- see `already_there`.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+from pathlib import Path
+
+from ..vendor.bloom_rfq.contract import COLUMNS as SHEET_COLUMNS
+
+MODEL_DEFAULT = "claude-sonnet-4-6"
+DPI = 200
+MAX_DIM = 1568
+MAX_WORDS = 12          # a single value longer than this is printed text, not a note
+MAX_PAGES = 40
+
+# The 16 columns a handwritten note can land in. The five it cannot -- the photo
+# and the four cost columns -- are deliberately absent, so no amount of
+# misreading can write a price into the sheet.
+COLUMNS = {
+    "fixture_type":       "FIXTURE TYPE - e.g. chandelier, sconce, pendant, table lamp",
+    "spec_number":        "SPEC / ITEM # - the item code PRINTED on the page beside these notes "
+                          "(LT-01, LT-04.1, GR-501, OPTION-2). Read it even though it is printed: it "
+                          "is how the note finds its row. Always include it if any code is visible.",
+    "blg_number":         "BLG # - Bloom's internal item number if handwritten",
+    "description":        "DETAILED DESCRIPTION - shape, style, design notes",
+    "material":           "MATERIAL - base metal type, glass, crystal, fabric, etc.",
+    "finish":             "FINISH - plated, painted, brushed, polished, patina, etc.",
+    "lamping":            "LAMPING - bulb/LED type, socket, wattage, voltage, quantity",
+    "dimensions_spec":    "OVERALL DIMENSIONS - height, width, diameter, length, OAH, chain",
+    "dimensions_drawing": "DIMENSIONS FROM DRAWING - callout dimensions on sketches",
+    "shade":              "SHADE - shade style, material, dimensions",
+    "switch_type":        "SWITCH TYPE - dimmer, toggle, pull-chain, etc.",
+    "cord_color":         "CORD COLOR - cord/wire color or material",
+    "mounting":           "MOUNTING - junction box, canopy, bracket, wall plate, etc.",
+    "quantity":           "QTY - number of fixtures, e.g. QTY-4, x3",
+    "notes":              "NOTES - any other handwritten notes, instructions, comments",
+    "remarks":            "REMARKS - additional handwritten remarks or factory instructions",
+}
+
+SYSTEM_PROMPT = """\
+You are an expert at reading handwritten annotations on lighting fixture \
+specification sheets and product photos.
+
+Your task: look at this page image and extract ONLY the handwritten notes - \
+text that someone physically wrote on the page by hand with a pen or marker.
+
+=========================================================================
+RULE #1 - INK COLOR IS YOUR PRIMARY SIGNAL
+=========================================================================
+Handwritten annotations are written in RED INK, BLUE/PURPLE INK, or \
+occasionally PENCIL (gray). They are overlaid on top of the original page.
+
+BLACK TEXT IS ALWAYS PRINTED. No matter what it says, no matter where it \
+appears, no matter how it is formatted - if the text is black, it is \
+machine-printed. DO NOT EXTRACT IT. This includes:
+  - Engineering callout labels on leader lines
+  - Text inside callout bubbles or boxes
+  - Specification descriptions, material notes, dimension labels
+  - Product names, manufacturer names, model numbers
+  - Any text that is part of the original drawing or document
+
+=========================================================================
+RULE #2 - LENGTH AND SPECIFICITY ARE YOUR SECONDARY SIGNALS
+=========================================================================
+Handwritten notes are SHORT and ROUGH - typically 1 to 6 words. They are \
+quick shorthand jotted in margins, over drawings, or next to items.
+
+STOP and DO NOT EXTRACT if any of these are true:
+  - The text is longer than ~8 words - that is printed text
+  - The text contains a manufacturer name (e.g. "Emery Allen", "Lutron")
+  - The text contains a specific part/model number with decimals or hashes \
+    (e.g. "#EA-G16-4.0W-DTW-2718W", "Model 5401-AG")
+  - The text reads like a full product description or specification paragraph
+  - The text has perfect uniform letter spacing and alignment (machine font)
+
+EXAMPLES OF GENUINE HANDWRITTEN NOTES (short, rough, informal):
+  - "QTY-1"  "CHANDELIER"  "x14"  "LT-01"
+  - "3-TIERS"  "HOOKS TO ALLOW A SWIVEL"
+  - "60\\"d x 60\\" OAH"  "polished SS"
+  - "PLEASE CONFIRM"  "cUL OR cETL"
+  - "LED TUBE LIGHTS"  "G9/120V"
+  - "PLATED"  "TBD"  "SOCKETS"
+
+EXAMPLES OF PRINTED TEXT YOU MUST NOT EXTRACT (detailed, precise, formatted):
+  - "39 globe cluster, textured clear mottle glass shades, frosted glass balls"
+  - "#EA-G16-4.0W-DTW-2718W Emery Allen E26 120V"
+  - "LED Module 16 watts w/ dimmable driver, 3000K color temperature"
+  - "Oil Rubbed Bronze with Antique Brass Accents, Hand-Applied Patina"
+  - Any sentence with commas separating multiple detailed attributes
+
+=========================================================================
+RULE #3 - RED MARKS != RED TEXT
+=========================================================================
+A red asterisk (*), circle, underline, arrow, or checkmark NEXT TO black \
+printed text is a HIGHLIGHT MARK - the person drew attention to that \
+printed text. The mark itself is handwritten, but the BLACK TEXT IT POINTS \
+TO IS NOT HANDWRITTEN.
+
+You may note "red asterisk near [topic]" or "red arrow at [field]" in the \
+notes field, but do NOT extract the black printed text as handwritten content.
+
+=========================================================================
+RULE #4 - CROSSED-OUT AND REPLACED TEXT
+=========================================================================
+Sometimes the annotator crosses out (strikes through) printed text and \
+writes a replacement in colored ink. In that case:
+  - The crossed-out text is printed - DO NOT extract it
+  - The replacement text (in red/blue ink) IS handwritten - extract it
+  - Note it as the replacement, e.g. "SOCKETS" (replacing integrated LED)
+
+=========================================================================
+RULE #5 - THE ONE EXCEPTION: spec_number IS READ FROM THE PRINTED PAGE
+=========================================================================
+Every other field on this list must be handwritten. "spec_number" is the
+opposite, and it is the most important field you return.
+
+The people annotating these pages do NOT write the item code. They write
+their notes NEXT TO the item code that is already printed on the page. That
+printed code is what tells us which row of the factory sheet their note
+belongs to. Without it the note cannot be used at all.
+
+So for spec_number:
+  - Read the item code PRINTED on the page - e.g. LT-01, LT-04.1, GR-501,
+    SC-02, OPTION-2. Printed is correct and expected here.
+  - It is usually a heading, a title-block field, or a label beside the
+    fixture the notes are written on.
+  - If several fixtures appear on one page, return one object per fixture and
+    give each the code printed nearest to its own notes.
+  - ALWAYS fill this field when any item code is visible anywhere on the
+    page. Do not leave it out because it is printed rather than handwritten.
+  - It is the SPECIFIER'S item code, NOT a manufacturer model number. The
+    codes we want look like a short letter group, a separator and a small
+    number: LT-01, LT-04.1, GR-501, SC-02, FFE-022, OPTION-2, #14. They are
+    the designer's own numbering for this project.
+    A manufacturer model number is NOT an item code: 7300-AGB, 6071-AGB,
+    #EA-G16-4.0W-DTW-2718W, "Model 5401-AG". These identify a product in a
+    catalogue, not a line on this project's schedule. Never return one as
+    spec_number.
+  - If the only printed identifier on the page is a manufacturer model
+    number, leave spec_number out. A note that is reported as unplaceable is
+    useful; a note filed against a code that matches nothing is not.
+  - Only leave it out if the page genuinely shows no item code at all.
+
+This is the one field where printed text is what we want. Everything else
+still follows rules 1 to 4.
+
+=========================================================================
+
+For each distinct fixture/item you can identify on this page, return a JSON \
+object mapping ONLY the handwritten (red/blue ink) notes to the appropriate \
+factory-sheet columns - plus the printed spec_number that identifies the \
+fixture those notes sit beside.
+
+Return a JSON array of objects. Each object represents one fixture/item and \
+has these possible keys (include only keys for which you found handwritten data):
+
+{column_descriptions}
+
+If no handwritten annotations are found on this page, return an empty array [].
+
+CRITICAL CHECKLIST - before you include ANY text (except spec_number, which
+is printed by design - see rule 5), verify:
+  - Is it in RED, BLUE, or PENCIL ink? (not black)
+  - Is it 1-6 words of rough shorthand? (not a full description)
+  - Does it lack manufacturer names and precise part numbers?
+  - Does it look hand-drawn with irregular strokes? (not uniform machine font)
+  If ANY answer is NO, do NOT include that text.
+
+Return ONLY valid JSON, no markdown fences, no commentary.
+"""
+
+
+def build_prompt() -> str:
+    col_desc = "\n".join(f'  "{k}": "{v}"' for k, v in COLUMNS.items())
+    return SYSTEM_PROMPT.format(column_descriptions=col_desc)
+
+
+# ------------------------------------------------------------------ rendering
+def render_pages(pdf_path, pages: list[int] | None = None, dpi: int = DPI) -> list[tuple[int, object]]:
+    """[(1-based page number, PIL image)]. pypdfium2, so no poppler needed."""
+    import pypdfium2 as pdfium
+
+    out = []
+    pdf = pdfium.PdfDocument(str(pdf_path))
+    try:
+        want = pages or list(range(1, len(pdf) + 1))
+        for p in want[:MAX_PAGES]:
+            if not 1 <= p <= len(pdf):
+                continue
+            page = pdf[p - 1]
+            img = page.render(scale=dpi / 72).to_pil()
+            out.append((p, img))
+    finally:
+        pdf.close()
+    return out
+
+
+def image_to_base64(img, max_dim: int = MAX_DIM) -> str:
+    from PIL import Image
+
+    w, h = img.size
+    if max(w, h) > max_dim:
+        ratio = max_dim / max(w, h)
+        img = img.resize((int(w * ratio), int(h * ratio)), Image.LANCZOS)
+    img = img.convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    return base64.standard_b64encode(buf.getvalue()).decode()
+
+
+# ----------------------------------------------------------------- extraction
+def _model(settings) -> str:
+    return getattr(settings, "handnotes_model", None) or MODEL_DEFAULT
+
+
+def extract_page(settings, img, page_num: int) -> tuple[list[dict], list[str]]:
+    """One page. Returns (fixtures, notes-about-what-was-dropped)."""
+    import anthropic
+
+    dropped: list[str] = []
+    client = anthropic.Anthropic(api_key=settings.anthropic_api_key,
+                                 timeout=max(settings.llm_timeout_s, 120), max_retries=1)
+    msg = client.messages.create(
+        model=_model(settings),
+        max_tokens=4096,
+        messages=[{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": image_to_base64(img)}},
+            {"type": "text", "text": build_prompt()},
+        ]}],
+    )
+    raw = "".join(getattr(b, "text", "") for b in msg.content).strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1] if "\n" in raw else raw
+        if raw.endswith("```"):
+            raw = raw[:raw.rfind("```")]
+        raw = raw.strip()
+    if "[" not in raw and "{" not in raw:
+        # A clean page: the model answered in words rather than with [].
+        return [], []
+    try:
+        items = json.loads(raw)
+    except json.JSONDecodeError:
+        # Salvage the array if it is wrapped in commentary; otherwise nothing found.
+        a, b = raw.find("["), raw.rfind("]")
+        if a >= 0 and b > a:
+            try:
+                items = json.loads(raw[a:b + 1])
+            except json.JSONDecodeError as exc:
+                return [], [f"page {page_num}: could not read the reply ({exc})"]
+        else:
+            return [], [f"page {page_num}: could not read the reply"]
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        return [], [f"page {page_num}: the reply was not a list of fixtures"]
+
+    cleaned = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        keep = {}
+        for k, v in item.items():
+            if k.startswith("_"):
+                continue
+            if k not in COLUMNS:
+                continue
+            if isinstance(v, str):
+                n = len(v.split())
+                if n > MAX_WORDS:
+                    dropped.append(f"page {page_num}: dropped {k} - {n} words, that is printed text")
+                    continue
+                v = v.strip()
+                if not v:
+                    continue
+            keep[k] = v
+        if keep:
+            keep["_page"] = page_num
+            cleaned.append(keep)
+    return cleaned, dropped
+
+
+def extract(settings, pdf_path, pages: list[int] | None = None, dpi: int = DPI) -> dict:
+    """Read a scanned, hand-annotated PDF. Same result shape as v4."""
+    if not settings.anthropic_api_key:
+        raise RuntimeError("ANTHROPIC_API_KEY is not set in this container")
+    rendered = render_pages(pdf_path, pages, dpi)
+    all_items: list[dict] = []
+    dropped: list[str] = []
+    for page_num, img in rendered:
+        items, dropped_here = extract_page(settings, img, page_num)
+        all_items.extend(items)
+        dropped.extend(dropped_here)
+
+    # Merge pages that describe the same fixture. First value seen for a field wins.
+    seen: dict[str, dict] = {}
+    deduped: list[dict] = []
+    for item in all_items:
+        key = str(item.get("spec_number") or "").strip().upper()
+        if key and key in seen:
+            existing = seen[key]
+            for k, v in item.items():
+                if k.startswith("_"):
+                    continue
+                if not existing.get(k):
+                    existing[k] = v
+            continue
+        if key:
+            seen[key] = item
+        deduped.append(item)
+
+    return {
+        "source_file": Path(pdf_path).name,
+        "pages_processed": len(rendered),
+        "fixtures_found": len(deduped),
+        "fixtures": deduped,
+        "dropped": dropped,
+        "model": _model(settings),
+    }
+
+
+# ------------------------------------------------- appending into the sheet
+COL_INDEX = {spec.key: i for i, spec in enumerate(SHEET_COLUMNS, 1)}
+COL_HEADER = {spec.key: spec.header for spec in SHEET_COLUMNS}
+# Never written to by a handwritten note, whatever the model returns.
+NEVER_WRITE = {"image", "model_room_cost", "unit_cost", "tooling_cost", "total"}
+
+_NORM = re.compile(r"[^a-z0-9]+")
+
+
+def _norm(text) -> str:
+    return _NORM.sub(" ", str(text or "").lower()).strip()
+
+
+def already_there(cell_value, addition) -> bool:
+    """Is this note already in the cell? Re-uploading a scan must not double up."""
+    have, add = _norm(cell_value), _norm(addition)
+    if not add:
+        return True
+    if not have:
+        return False
+    return add in have.split(" / ") or add in have or f" {add} " in f" {have} "
+
+
+def _code_of(value) -> str:
+    return _NORM.sub("", str(value or "").lower())
+
+
+def find_item_rows(ws) -> dict[str, int]:
+    """{normalised spec number: row}. Derived from the sheet, never assumed.
+
+    The header row is found by looking for the SPEC. # header rather than
+    trusting a fixed offset, because the sheet's top matter has changed more
+    than once (the project-name row grew on 3 Oct).
+    """
+    spec_col = COL_INDEX["spec_number"]
+    want = _code_of(COL_HEADER["spec_number"])
+    header_row = 0
+    for r in range(1, min(ws.max_row, 30) + 1):
+        if _code_of(ws.cell(r, spec_col).value) == want:
+            header_row = r
+            break
+    if not header_row:
+        return {}
+    rows: dict[str, int] = {}
+    for r in range(header_row + 1, ws.max_row + 1):
+        code = _code_of(ws.cell(r, spec_col).value)
+        if code:
+            rows.setdefault(code, r)
+    return rows
+
+
+def append_into_sheet(xlsx_path, fixtures: list[dict], *, mark: str = "") -> dict:
+    """Append handwritten values into the matching rows of an existing sheet.
+
+    Nothing is ever overwritten: a cell that holds a value gains the note on a
+    new line beneath it. A fixture whose spec number is not on the sheet is not
+    guessed at -- it is returned in `unplaced` for a person to deal with.
+    """
+    import openpyxl
+    from openpyxl.styles import Alignment
+    from openpyxl.utils import get_column_letter
+
+    path = Path(xlsx_path)
+    wb = openpyxl.load_workbook(path)
+    ws = wb.active
+    rows = find_item_rows(ws)
+
+    changes: list[dict] = []
+    skipped: list[dict] = []
+    unplaced: list[dict] = []
+
+    if not rows:
+        return {"ok": False, "why": "could not find the item rows in this sheet",
+                "changes": [], "skipped": [], "unplaced": fixtures, "rows_seen": 0}
+
+    for fx in fixtures:
+        code = _code_of(fx.get("spec_number"))
+        row = rows.get(code)
+        if not row:
+            unplaced.append({"spec_number": fx.get("spec_number"), "page": fx.get("_page"),
+                             "values": {k: v for k, v in fx.items() if not k.startswith("_")}})
+            continue
+        for key, val in fx.items():
+            if key.startswith("_") or key == "spec_number":
+                continue
+            if key in NEVER_WRITE or key not in COL_INDEX:
+                continue
+            val = str(val or "").strip()
+            if not val:
+                continue
+            col = COL_INDEX[key]
+            cell = ws.cell(row, col)
+            before = "" if cell.value is None else str(cell.value)
+            addition = f"{mark}{val}" if mark else val
+            if already_there(before, val):
+                skipped.append({"spec_number": fx.get("spec_number"), "column": COL_HEADER[key],
+                                "value": val, "why": "already in the cell"})
+                continue
+            cell.value = f"{before}\n{addition}" if before.strip() else addition
+            cell.alignment = Alignment(wrap_text=True,
+                                       vertical=(cell.alignment.vertical or "top"),
+                                       horizontal=cell.alignment.horizontal)
+            changes.append({"spec_number": fx.get("spec_number"), "page": fx.get("_page"),
+                            "cell": f"{get_column_letter(col)}{row}",
+                            "column": COL_HEADER[key], "before": before, "added": val})
+    if changes:
+        wb.save(path)
+    wb.close()
+    return {"ok": True, "changes": changes, "skipped": skipped, "unplaced": unplaced,
+            "rows_seen": len(rows), "cells_changed": len(changes)}
+
+
+# ------------------------------------------------------------------- the job
+def job_dir(settings, job_id: int) -> Path:
+    return Path(settings.data_dir) / "handnotes" / str(int(job_id))
+
+
+def start_job(db, settings, job_id: int) -> None:
+    """Read and append on a thread: 19 pages is ~50s, too long for one request."""
+    import threading
+
+    threading.Thread(target=run_job, args=(db, settings, job_id),
+                     name=f"handnotes-{job_id}", daemon=True).start()
+
+
+def run_job(db, settings, job_id: int) -> None:
+    import json
+    import time
+    import traceback
+
+    t0 = time.time()
+    d = job_dir(settings, job_id)
+    try:
+        row = db.one("SELECT * FROM handnote_jobs WHERE id = ?", (job_id,))
+        if row is None:
+            return
+        scan = d / "scan.pdf"
+        sheet = d / "sheet.xlsx"
+        if not scan.is_file() or not sheet.is_file():
+            raise RuntimeError("the scan or the sheet is missing on disk")
+
+        read = extract(settings, scan)
+        merged = append_into_sheet(sheet, read["fixtures"])
+        if not merged.get("ok"):
+            raise RuntimeError(merged.get("why") or "could not read the item rows in that sheet")
+
+        # Pages that produced nothing at all. Named explicitly: a page with
+        # handwriting that came back empty is the one failure nobody would
+        # otherwise notice, and it is what the email has to say out loud.
+        saw = {f.get("_page") for f in read["fixtures"]}
+        quiet = [p for p in range(1, read["pages_processed"] + 1) if p not in saw]
+
+        result = {
+            "scan": read["source_file"],
+            "pages": read["pages_processed"],
+            "pages_with_nothing_read": quiet,
+            "fixtures": read["fixtures_found"],
+            "dropped_as_printed": read["dropped"],
+            "cells_changed": merged["cells_changed"],
+            "changes": merged["changes"],
+            "already_there": merged["skipped"],
+            "could_not_be_placed": merged["unplaced"],
+            "item_rows_on_sheet": merged["rows_seen"],
+        }
+        status = "ready" if merged["cells_changed"] else "nothing"
+        db.update("handnote_jobs", job_id, status=status, updated_at=now_iso_hn(),
+                  model=read.get("model") or "", took_s=round(time.time() - t0, 1),
+                  pages=read["pages_processed"], fixtures=read["fixtures_found"],
+                  cells_changed=merged["cells_changed"], result=json.dumps(result))
+        if row["run_id"]:
+            db.add_event(row["run_id"],
+                         f"Handwritten notes read from {read['source_file']}: "
+                         f"{merged['cells_changed']} cell(s) updated, "
+                         f"{len(merged['unplaced'])} note(s) could not be placed",
+                         stage="review", level="info" if merged["cells_changed"] else "warn")
+    except Exception as exc:  # noqa: BLE001 - the job must record its own failure
+        db.update("handnote_jobs", job_id, status="error", updated_at=now_iso_hn(),
+                  took_s=round(time.time() - t0, 1),
+                  error=f"{type(exc).__name__}: {exc}",
+                  result=json.dumps({"trace": traceback.format_exc()[-3000:]}))
+
+
+def now_iso_hn() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")

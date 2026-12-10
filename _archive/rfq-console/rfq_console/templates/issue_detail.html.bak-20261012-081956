@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% set active_nav = 'issues' %}
+{% block title %}Report #{{ issue.id }}{% endblock %}
+{% block crumbs %}<a href="{{ root }}/console/issues">Problems</a><span class="sep" aria-hidden="true">/</span><span class="crumb-current mono">#{{ issue.id }}</span>{% endblock %}
+{% block content %}
+<a class="back-link" href="{{ root }}/console/issues"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>All problems</a>
+{% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+
+<div class="page-head detail-head card hero-card">
+  <div class="detail-title">
+    <h1>{{ issue.component_name }}</h1>
+    <div class="head-meta">
+      <span class="sev-tag sev-{{ issue.severity }}">{{ SEVERITIES[issue.severity] }}</span>
+      <span class="st-tag st-{{ issue.status }}">{{ STATUSES[issue.status] }}</span>
+      <span class="muted">Report #{{ issue.id }} &middot; {{ issue.reporter or 'someone' }} &middot;
+        <time datetime="{{ issue.created_at }}" data-local>{{ issue.created_at|fmt_time }}</time></span>
+    </div>
+    {% if run %}
+    <p class="reason-line">About <a href="{{ root }}/console/runs/{{ run.id }}">{{ run.project_name or run.id }}</a>
+      {% if run.subject %}&mdash; {{ run.subject[:90] }}{% endif %}
+      {% if dropbox_url %} &middot; <a href="{{ dropbox_url }}" target="_blank" rel="noopener">open the output folder</a>{% endif %}</p>
+    {% endif %}
+  </div>
+  {% if user.is_admin %}
+  <div class="actions">
+    {% for key, label in STATUSES.items() %}{% if key != issue.status %}
+    <form method="post" action="{{ root }}/console/issues/{{ issue.id }}/status">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="status" value="{{ key }}">
+      <button class="btn {% if key == 'fixed' %}btn-primary{% endif %}">Mark {{ label|lower }}</button>
+    </form>
+    {% endif %}{% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>What the maintainer said</h2></div>
+  <div class="card-body">
+    {% if issue.body %}<p class="issue-said">{{ issue.body }}</p>
+    {% else %}<p class="muted">Nothing typed &mdash; see the attachments below.</p>{% endif %}
+  </div>
+</div>
+
+{% if issue.files %}
+<div class="card">
+  <div class="card-head"><h2>Evidence</h2><span class="muted small">{{ issue.files|length }} attached</span></div>
+  <div class="card-body evidence">
+    {% for f in issue.files %}
+      {% if f.kind == 'screenshot' %}
+      <figure class="ev-shot">
+        <a href="{{ root }}/console/issues/{{ issue.id }}/files/{{ f.id }}" target="_blank" rel="noopener">
+          <img src="{{ root }}/console/issues/{{ issue.id }}/files/{{ f.id }}" alt="{{ f.filename }}" loading="lazy">
+        </a>
+        <figcaption class="tiny muted">{{ f.filename }} &middot; {{ f.bytes|fmt_bytes }}</figcaption>
+      </figure>
+      {% elif f.kind == 'voice' %}
+      <div class="ev-voice">
+        <div class="tiny muted">Voice note &middot; {{ f.bytes|fmt_bytes }}</div>
+        <audio controls src="{{ root }}/console/issues/{{ issue.id }}/files/{{ f.id }}"></audio>
+      </div>
+      {% else %}
+      <a class="ev-file" href="{{ root }}/console/issues/{{ issue.id }}/files/{{ f.id }}">
+        {{ f.filename }} <span class="tiny muted">{{ f.bytes|fmt_bytes }}</span>
+      </a>
+      {% endif %}
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-head"><h2>Add to this report</h2></div>
+  <div class="card-body">
+    <form method="post" action="{{ root }}/console/issues/{{ issue.id }}/note" class="note-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <textarea name="body" rows="3" placeholder="Anything else worth knowing, or what you found."></textarea>
+      <button class="btn">Add note</button>
+    </form>
+    <form method="post" action="{{ root }}/console/issues/{{ issue.id }}/attach"
+          enctype="multipart/form-data" class="note-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="file" name="shots" multiple accept="image/*,application/pdf,.csv,.xlsx,.xls,.txt">
+      <button class="btn">Attach</button>
+    </form>
+  </div>
+</div>
+
+{% if issue.notes %}
+<div class="card">
+  <div class="card-head"><h2>Thread</h2></div>
+  <div class="card-body thread">
+    {% for n in issue.notes %}
+    <div class="note role-{{ n.role }}">
+      <div class="tiny muted">{{ n.author }} &middot; <time datetime="{{ n.created_at }}" data-local>{{ n.created_at|fmt_time }}</time></div>
+      <div>{{ n.body }}</div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if run_context %}
+<div class="card">
+  <div class="card-head"><h2>What the pipeline itself said about this email</h2>
+    <span class="muted small">captured when the report was opened</span></div>
+  <div class="card-body">
+    <dl class="kv">
+      <dt>Finished as</dt><dd>{{ run_context.status }}{% if run_context.stage_reached %} (reached {{ run_context.stage_reached }}){% endif %}</dd>
+      <dt>Items found</dt><dd>{{ run_context.items if run_context.items is not none else 'none' }}</dd>
+      <dt>Flagged for review</dt><dd>{{ 'yes' if run_context.pipeline_flagged_for_review else 'no' }}</dd>
+    </dl>
+    {% if run_context.pipeline_review_notes %}
+    <h3 class="sub">It already noticed</h3>
+    <ul class="notes-list">{% for n in run_context.pipeline_review_notes %}<li>{{ n }}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if run_context.warnings %}
+    <h3 class="sub">Warnings during the run</h3>
+    <ul class="notes-list">{% for w in run_context.warnings[:20] %}<li><span class="mono tiny">{{ w.stage }}</span> {{ w.message }}</li>{% endfor %}</ul>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

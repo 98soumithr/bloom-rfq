@@ -12,24 +12,29 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.pagebreak import Break
 
 from .assets import workbook_ready_image
-from .contract import ALWAYS_BLANK_KEYS, COLUMNS, FACTORY_COLUMN_COUNT
+from .contract import ALWAYS_BLANK_KEYS, COLUMNS, FACTORY_COLUMN_COUNT, SHEET_COLUMNS
 from .normalize import uppercase_export
 from .schema import ExtractionResult
 
 
 HEADER_ROW = 10
 FIRST_DATA_ROW = 11
-TEMPLATE_TERMS_START = 54
-TEMPLATE_TERMS_END = 57
+TEMPLATE_TERMS_START = 23
+TEMPLATE_TERMS_END = 24
 HEADER_BLUE = "5B9BD5"
 EDITABLE_YELLOW = "FFD966"
+HEADER_LIGHT_BLUE = "BDD7EE"  # working doc: header row light blue
+VENDOR_REMARKS_GREEN = "E2EFDA"  # working doc: VENDOR REMARKS light green
 
 # Column positions come from the contract so adding a column never needs
 # hand-edited numbers here.
-COL = {spec.key: index for index, spec in enumerate(COLUMNS, 1)}
+COL = {spec.key: index for index, spec in enumerate(SHEET_COLUMNS, 1)}
 LAST_COL = FACTORY_COLUMN_COUNT
 LAST_LETTER = get_column_letter(LAST_COL)
-EDITABLE_KEYS = ("model_room_cost", "remarks", "unit_cost", "tooling_cost")
+EDITABLE_KEYS = ("model_room_cost", "remarks", "unit_cost", "tooling_cost", "mr_qty")
+# Written in Bloom's exact wording, including the lower-case "c" of cUL /
+# cETL, so these are never passed through uppercase_export().
+CANONICAL_CASE_KEYS = ("dimmable", "ul_etl", "cul_cetl")
 EDITABLE_COLS = tuple(COL[key] for key in EDITABLE_KEYS)
 
 
@@ -39,8 +44,15 @@ def _total_formula(row: int) -> str:
     tooling = get_column_letter(COL["tooling_cost"])
     return (
         f'=IF(OR(NOT(ISNUMBER({qty}{row})),NOT(ISNUMBER({unit}{row}))),"",'
-        f"{qty}{row}*{unit}{row}+{tooling}{row})"
+        f"{qty}{row}*{unit}{row}+N({tooling}{row}))"
     )
+
+
+def _unit_total_formula(row: int) -> str:
+    """Total including tooling, divided back out per unit. Bloom's formula."""
+    qty = get_column_letter(COL["quantity"])
+    total = get_column_letter(COL["total"])
+    return f'=IF({total}{row}="","",{total}{row}/{qty}{row})'
 
 
 class WorkbookBuildError(RuntimeError):
@@ -117,14 +129,17 @@ def _copy_terms(template_ws, ws, target_start: int) -> int:
 def _data_style_source(template_ws, key: str):
     source_by_key = {
         "image": "A12",
-        "quantity": "J12",
-        "unit_cost": "K12",
-        "tooling_cost": "L12",
-        "total": "M12",
-        "model_room_cost": "R12",
-        "remarks": "S12",
+        "quantity": "R12",
+        "unit_cost": "S12",
+        "tooling_cost": "T12",
+        "total": "U12",
+        "unit_total": "V12",
+        "mr_qty": "W12",
+        "model_room_cost": "X12",
+        "remarks": "Y12",
     }
-    return template_ws[source_by_key.get(key, "I12")]
+    # J is the generic wrapped-text body cell in the new layout.
+    return template_ws[source_by_key.get(key, "J12")]
 
 
 
@@ -163,7 +178,7 @@ def build_factory_workbook(
     if vendor_name:
         ws["F2"] = str(vendor_name).upper()
 
-    for index, spec in enumerate(COLUMNS, 1):
+    for index, spec in enumerate(SHEET_COLUMNS, 1):
         letter = get_column_letter(index)
         ws.column_dimensions[letter].width = spec.width
         cell = ws.cell(HEADER_ROW, index, spec.header)
@@ -172,7 +187,9 @@ def build_factory_workbook(
         header_font = copy(template_ws["I10"].font)
         header_font.sz = max(8, float(header_font.sz or 8))
         header_font.bold = True
+        header_font.color = "FF000000"  # black text (working doc)
         cell.font = header_font
+        cell.fill = PatternFill("solid", fgColor=HEADER_LIGHT_BLUE)  # light blue header
     ws.row_dimensions[HEADER_ROW].height = max(72, template_ws.row_dimensions[HEADER_ROW].height or 72)
 
     image_dir = output_path.parent / f"{output_path.stem}_images"
@@ -180,14 +197,14 @@ def build_factory_workbook(
         row = FIRST_DATA_ROW + offset
         flat = fixture.flat_values()
         estimated_lines = 1
-        for spec in COLUMNS:
+        for spec in SHEET_COLUMNS:
             value = flat.get(spec.key)
             if isinstance(value, str) and value:
                 estimated_lines = max(estimated_lines, value.count("\n") + 1, int(len(value) / max(10, spec.width * 0.8)) + 1)
         # Excel's maximum row height is 409.5 points. Use nearly all of it so
         # wrapped descriptions/notes remain visible instead of being clipped.
         ws.row_dimensions[row].height = min(408, max(90 if fixture.image_path else 54, estimated_lines * 14 + 20))
-        for index, spec in enumerate(COLUMNS, 1):
+        for index, spec in enumerate(SHEET_COLUMNS, 1):
             cell = ws.cell(row, index)
             _copy_style(_data_style_source(template_ws, spec.key), cell)
             cell.alignment = Alignment(vertical="top", wrap_text=True)
@@ -195,14 +212,19 @@ def build_factory_workbook(
             body_font.sz = 9
             body_font.bold = False
             cell.font = body_font
-            cell.protection = Protection(locked=True)
+            cell.protection = Protection(locked=False)  # UNPROTECTED: ship editable
             if spec.key == "total":
                 cell.value = _total_formula(row)
+                cell.number_format = '$#,##0.00'
+            elif spec.key == "unit_total":
+                cell.value = _unit_total_formula(row)
                 cell.number_format = '$#,##0.00'
             elif spec.key in ALWAYS_BLANK_KEYS:
                 cell.value = None
             elif spec.key == "image":
                 cell.value = None
+            elif spec.key in CANONICAL_CASE_KEYS:
+                cell.value = _excel_literal(flat.get(spec.key))
             else:
                 cell.value = _excel_literal(uppercase_export(flat.get(spec.key)))
             if spec.key == "quantity":
@@ -211,7 +233,8 @@ def build_factory_workbook(
                 cell.number_format = '$#,##0.00'
             if spec.key in EDITABLE_KEYS:
                 cell.protection = Protection(locked=False)
-                cell.fill = PatternFill("solid", fgColor=EDITABLE_YELLOW)
+                fill_color = VENDOR_REMARKS_GREEN if spec.key == "remarks" else EDITABLE_YELLOW
+                cell.fill = PatternFill("solid", fgColor=fill_color)
             if spec.key == "remarks":
                 remarks_font = copy(cell.font)
                 remarks_font.color = "FF0000"
@@ -234,7 +257,7 @@ def build_factory_workbook(
     ws.cell(totals_row, total_col).font = Font(bold=True)
     ws.cell(totals_row, total_col).number_format = '$#,##0.00'
     for col in range(1, LAST_COL + 1):
-        ws.cell(totals_row, col).protection = Protection(locked=True)
+        ws.cell(totals_row, col).protection = Protection(locked=False)  # UNPROTECTED
 
     # Keep the template's terms in the same worksheet so generated workbooks
     # never add a second tab. A manual page break keeps the terms together when
@@ -268,8 +291,8 @@ def build_factory_workbook(
     ws.page_margins.right = 0.2
     ws.page_margins.top = 0.35
     ws.page_margins.bottom = 0.35
-    ws.protection.sheet = True
-    ws.protection.enable()
+    # UNPROTECTED (26 Nov 2026, per Sunny): factory sheets ship fully editable.
+    ws.protection.sheet = False
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(output_path)
@@ -285,7 +308,7 @@ def verify_factory_workbook(path: str | Path, expected_fixtures: int) -> dict[st
     if ws.max_column != FACTORY_COLUMN_COUNT:
         problems.append(f"factory output must contain exactly {LAST_COL} columns (A:{LAST_LETTER})")
     headers = [ws.cell(HEADER_ROW, index).value for index in range(1, LAST_COL + 1)]
-    expected_headers = [column.header for column in COLUMNS]
+    expected_headers = [column.header for column in SHEET_COLUMNS]
     if headers != expected_headers:
         problems.append(f"{LAST_COL}-column header contract does not match")
     last_data_row = FIRST_DATA_ROW + expected_fixtures - 1
@@ -294,9 +317,8 @@ def verify_factory_workbook(path: str | Path, expected_fixtures: int) -> dict[st
         if quantity is not None and (isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0):
             problems.append(f"quantity must be a positive integer or blank at {get_column_letter(COL['quantity'])}{row}")
         for column in range(1, FACTORY_COLUMN_COUNT + 1):
-            expected_locked = column not in EDITABLE_COLS
-            if ws.cell(row, column).protection.locked != expected_locked:
-                problems.append(f"incorrect cell protection at {get_column_letter(column)}{row}")
+            if ws.cell(row, column).protection.locked:
+                problems.append(f"cell should ship unlocked at {get_column_letter(column)}{row}")
         remarks_color = ws.cell(row, COL["remarks"]).font.color
         if remarks_color is None or remarks_color.type != "rgb" or remarks_color.rgb[-6:] != "FF0000":
             problems.append(f"remarks must use red font at {get_column_letter(COL['remarks'])}{row}")
@@ -305,17 +327,17 @@ def verify_factory_workbook(path: str | Path, expected_fixtures: int) -> dict[st
                 problems.append(f"{key} must ship blank at row {row}")
         if ws.cell(row, COL["total"]).value != _total_formula(row):
             problems.append(f"bad total formula at {get_column_letter(COL['total'])}{row}")
+        if ws.cell(row, COL["unit_total"]).value != _unit_total_formula(row):
+            problems.append(f"bad unit total formula at {get_column_letter(COL['unit_total'])}{row}")
     if ws.page_setup.fitToWidth != 1 or ws.page_setup.fitToHeight != 0:
         problems.append("print pagination must be one page wide and unlimited pages tall")
     if ws.page_setup.scale is not None:
         problems.append("forced print scale must be disabled")
-    if not ws.protection.sheet:
-        problems.append("sheet protection disabled")
+    if ws.protection.sheet:
+        problems.append("sheet protection is enabled but factory sheets must ship unprotected")
     if any(cell.comment for cells in ws.iter_rows() for cell in cells):
         problems.append("cell comments present; the factory sheet must carry no notes")
-    for column in (EDITABLE_COLS if expected_fixtures else ()):
-        if ws.cell(FIRST_DATA_ROW, column).protection.locked:
-            problems.append(f"editable factory column {get_column_letter(column)} is locked")
+    # all columns ship unlocked; no editable-column lock check needed.
     return {
         "path": str(path),
         "fixtures": expected_fixtures,

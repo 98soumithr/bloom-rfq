@@ -1,0 +1,134 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="{{ root }}/static/favicon.svg" type="image/svg+xml">
+<style>
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;
+ src:url("{{ root }}/static/fonts/inter-latin-wght-normal.woff2") format("woff2")}
+:root{--page:#f8f9fa;--card:#fff;--ink:#202124;--mid:#5f6368;--soft:#80868b;--line:#dadce0;
+ --line2:#eceff1;--blue:#1a73e8;--blue-dk:#1557b0;--blue-sf:#e8f0fe;--red:#d93025;
+ --red-sf:#fce8e6;--green:#188038;--green-sf:#e6f4ea;--amber:#b06000;--amber-sf:#fef7e0;
+ --f:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+ color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font-family:var(--f);font-size:14px;
+ line-height:1.5;-webkit-font-smoothing:antialiased;
+ padding:32px max(16px,env(safe-area-inset-right,0)) 72px max(16px,env(safe-area-inset-left,0))}
+.wrap{max-width:1060px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+h1{margin:6px 0 2px;font-size:1.625rem;font-weight:500;letter-spacing:-.01em}
+p.sub{margin:0;font-size:.8125rem;color:var(--mid)}
+.back{margin:0;font-size:.8125rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px}
+.pad{padding:22px 24px}
+h2{margin:0 0 12px;font-size:.6875rem;font-weight:600;letter-spacing:.08em;
+ text-transform:uppercase;color:var(--soft)}
+.btn{font:inherit;font-size:.875rem;font-weight:500;padding:9px 16px;border-radius:6px;
+ border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;
+ display:inline-flex;align-items:center;gap:8px}
+.btn:hover{background:#f1f3f4}
+.btn:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;
+ box-shadow:0 1px 2px rgba(60,64,67,.3)}
+.btn-primary:hover{background:var(--blue-dk);border-color:var(--blue-dk)}
+.btn-draw{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn-draw:hover{background:var(--blue-dk)}
+.btn-draw[aria-pressed="true"]{background:var(--ink);border-color:var(--ink)}
+.banner{display:flex;gap:12px;border-radius:8px;padding:14px 16px;font-size:.875rem}
+.banner .ic{flex:none;width:18px;height:18px;border-radius:50%;font-weight:700;font-size:12px;
+ line-height:18px;text-align:center;color:#fff}
+.b-ok{background:var(--green-sf);color:#0d652d}.b-ok .ic{background:var(--green)}
+.b-warn{background:var(--amber-sf);color:#6b3b00}.b-warn .ic{background:var(--amber)}
+</style>
+<title>Redact &mdash; {{ j.name }}</title>
+<style>
+.stage{position:relative;line-height:0;background:#fff;border-top:1px solid var(--line2);
+ border-bottom:1px solid var(--line2);user-select:none;-webkit-user-select:none;touch-action:pan-y}
+.stage img{width:100%;height:auto;display:block;-webkit-user-drag:none}
+.stage.draw{cursor:crosshair;touch-action:none;box-shadow:inset 0 0 0 3px var(--blue)}
+.dlayer{position:absolute;inset:0;pointer-events:none}
+.drawn{position:absolute;border:2px solid var(--red);background:rgba(217,48,37,.3);
+ border-radius:2px;pointer-events:auto}
+.dx{position:absolute;right:2px;top:2px;min-width:22px;height:22px;border-radius:11px;
+ border:2px solid #fff;background:var(--ink);color:#fff;font:inherit;font-size:13px;
+ font-weight:600;cursor:pointer;pointer-events:auto;padding:0 6px;display:flex;
+ align-items:center;justify-content:center;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+.dx:hover{background:var(--red)}
+.live{position:absolute;border:2px dashed var(--red);background:rgba(217,48,37,.2);
+ pointer-events:none;border-radius:2px}
+.pg{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.pg .hd{padding:14px 20px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}
+.pg .hd b{font-size:.9375rem;font-weight:500}
+.pcount{font-size:.8125rem;color:var(--mid)}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:0 20px 14px}
+.bar .hint{font-size:.8125rem;color:var(--mid)}
+.changes{display:flex;flex-direction:column;border-top:1px solid var(--line2)}
+.changes:empty{display:none}
+.chg{display:flex;align-items:center;gap:12px;padding:11px 20px;font-size:.8125rem;
+ border-bottom:1px solid var(--line2)}
+.chg:last-child{border-bottom:none}
+.chg .w{flex:1 1 auto;min-width:0;color:var(--mid)}
+.chg .t{font-weight:600;color:var(--red)}
+.chg .undo{flex:none;font:inherit;font-size:.75rem;font-weight:600;padding:5px 12px;
+ border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+.act{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:22px 24px;
+ display:flex;flex-direction:column;gap:16px}
+#dcount{margin:0;font-size:.8125rem;font-weight:500;color:var(--blue-dk);
+ background:var(--blue-sf);padding:9px 12px;border-radius:6px}
+label.fld{display:flex;flex-direction:column;gap:6px;font-size:.75rem;font-weight:600;
+ letter-spacing:.03em;text-transform:uppercase;color:var(--soft);max-width:320px}
+input[type=text]{font:inherit;font-size:.875rem;font-weight:400;letter-spacing:normal;
+ text-transform:none;color:var(--ink);padding:10px 12px;border:1px solid var(--line);
+ border-radius:6px;background:#fff;width:100%}
+input[type=text]:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
+</style></head><body><div class="wrap">
+
+<div>
+  <p class="back"><a href="{{ base }}?tab=redact">&larr; Back to the dashboard</a></p>
+  <h1>{{ j.name }}</h1>
+  <p class="sub">{{ j.pages }} page{{ '' if j.pages == 1 else 's' }} &middot; uploaded {{ j.when }}</p>
+</div>
+
+{% if msg %}<div class="banner b-ok"><span class="ic">&check;</span><div>{{ msg }}</div></div>{% endif %}
+
+{% if j.applied %}
+<div class="banner b-ok"><span class="ic">&check;</span>
+  <div><b>Redacted.</b> {{ j.boxes }} area{{ '' if j.boxes == 1 else 's' }} removed.
+    <a href="{{ base }}/tools/{{ j.id }}/download">Download the redacted file</a>.
+    Drawing more below and applying again starts from the original.</div></div>
+{% endif %}
+
+<form method="post" action="{{ base }}/tools/{{ j.id }}/apply">
+{% for n in pages %}
+<div class="pg">
+  <div class="hd"><b>Page {{ n }}</b><span class="pcount" data-page="{{ n }}"></span></div>
+  <div class="bar">
+    <button type="button" class="btn btn-draw dtog" data-page="{{ n }}" aria-pressed="false">
+      <span class="pen">&#9998;</span><span class="dtog-t">Draw a box to hide</span></button>
+    <button type="button" class="btn dclr" data-page="{{ n }}" hidden>Clear boxes I drew</button>
+    <span class="hint">Turn this on, then drag across anything that should go.
+      Press Esc to cancel while dragging.</span>
+  </div>
+  <div class="stage"{% if ar.get(n) %} style="aspect-ratio:{{ ar.get(n) }}"{% endif %}>
+    <img draggable="false" loading="lazy" alt="Page {{ n }}"
+         src="{{ base }}/tools/{{ j.id }}/img/{{ n }}.png">
+    <div class="dlayer" data-page="{{ n }}"></div>
+  </div>
+  <div class="changes" data-page="{{ n }}"></div>
+</div>
+{% endfor %}
+
+<div class="act">
+  <h2>Remove what I drew</h2>
+  <p class="sub">The areas you drew are deleted from the file, not covered over &mdash; the text
+     underneath cannot be recovered from the result.</p>
+  <input type="hidden" name="drawn" id="drawn" value="">
+  <p id="dcount" hidden></p>
+  <label class="fld">Your name
+    <input type="text" name="by" maxlength="60" placeholder="optional, for the history">
+  </label>
+  <div><button class="btn btn-primary" type="submit">Redact and download</button></div>
+</div>
+</form>
+
+</div>
+<script src="{{ root }}/static/review.js?v={{ jsv }}" defer></script>
+</body></html>

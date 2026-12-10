@@ -1,0 +1,72 @@
+# Bloom RFQ — reconstructed docker-compose
+#
+# ⚠️ RECONSTRUCTED from the live running containers (docker inspect), NOT copied
+# from the original /home/ubuntu/bloom-rfq/docker-compose.yml, which was not
+# readable at export time (owned by the `ubuntu` user). Image names, ports,
+# volumes, mounts and restart policies below match the live containers exactly.
+# Before relying on this to rebuild, diff it against the real file once someone
+# with access to /home/ubuntu/bloom-rfq can read it. See infra/README.md.
+#
+# Env values are NOT in this repo. Copy .env.example to .env and fill in the
+# real secrets (kept in the team vault, never committed).
+
+services:
+  rfq-console:
+    build:
+      context: ../rfq-console
+      dockerfile: ../infra/Dockerfile.rfq-console
+    image: rfq-console:latest
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    volumes:
+      - rfq_console_data:/data
+    env_file:
+      - .env
+    # Live CMD (baked into the image):
+    # uvicorn rfq_console.app:create_app --factory --host 0.0.0.0 --port 8090 \
+    #   --workers 1 --proxy-headers --forwarded-allow-ips *
+
+  ocr-service:
+    build:
+      context: ../ocr-service/redactor2
+      dockerfile: ../../infra/Dockerfile.ocr-service
+    image: bloom-rfq-ocr-service:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    # This container runs TWO services:
+    #   1. redactor  — uvicorn main:app  --port 8000   (the image CMD)
+    #   2. extraction — uvicorn rev2_api:app --port 8085 (see note below)
+    #
+    # ⚠️ The extraction service (port 8085) is currently started BY HAND inside
+    # the container and has no auto-restart. Exact live command:
+    #   REV2_API_KEY=... PYTHONPATH=/opt/extraction_rev2/src \
+    #     uvicorn rev2_api:app --host 0.0.0.0 --port 8085
+    # Making this a managed, auto-restarting service is an open handover task
+    # (see infra/README.md → "Extraction service").
+
+  n8n:
+    image: n8nio/n8n:latest   # live version at export: 2.27.4
+    restart: unless-stopped
+    volumes:
+      - n8n_data:/home/node/.n8n
+    env_file:
+      - .env
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  rfq_console_data:
+  n8n_data:
+  caddy_data:
+  caddy_config:

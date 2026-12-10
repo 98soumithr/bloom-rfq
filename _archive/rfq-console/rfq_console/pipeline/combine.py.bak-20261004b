@@ -1,0 +1,716 @@
+"""Stage 9 — combine: one factory sheet for the whole email, built here (no server change).
+
+Spec documents: fixture records are rebuilt from each PDF's review JSON, image paths point at
+the downloaded item JPGs, rows are deduped across PDFs by normalised code (DF123 = DF-123,
+LT-001 = LT-01), option variants of the same item are folded into ONE row (options listed in
+NOTES), a real conflict (same code, different item) keeps both rows and flags it. Body
+quantities override QTY (column O) with both values recorded. `build_factory_workbook` is called
+once; then column Q gets "Yes" when the email asks for model-room pricing, and every name from
+the redactor's register is scrubbed from the item rows (B–P).
+
+Body-only RFQs: rows come straight from the body data (same post-processing).
+"""
+from __future__ import annotations
+
+import re
+
+from .. import sheetbuild as sb
+from ..failures import StageFailure
+from .context import RunContext
+from .extract import code_key
+from .items import SOURCE_TITLES, match_code, normalize_code
+from .project_name import dropbox_safe
+
+OPTION_FIELDS = ("finish", "material", "shade")
+TEXT_FIELDS = ("fixture_type", "description", "material", "finish", "lamping", "dimensions_spec", "dimensions_drawing",
+               "shade", "switch_type", "cord_color", "mounting", "notes")
+
+
+def _norm(v) -> str:
+    return " ".join(re.sub(r"[^A-Z0-9 ]+", " ", str(v or "").upper()).split())
+
+
+def _code_words(*codes: str) -> set[str]:
+    """Every spelling of the codes as words: 'DF-123' -> {DF, 123, DF123}."""
+    out: set[str] = set()
+    for c in codes:
+        for form in (c, normalize_code(c) or ""):
+            ws = _norm(form).split()
+            out |= set(ws) | {"".join(ws)}
+    return out
+
+
+def _words(v, drop: set[str] | None = None) -> set[str]:
+    return set(_norm(v).split()) - (drop or set())
+
+
+def _jaccard(a: set, b: set) -> float:
+    return len(a & b) / len(a | b) if (a or b) else 1.0
+
+
+def same_item(a, b, code_a: str, code_b: str) -> bool:
+    """False when two records with the same code are clearly different items."""
+    drop = _code_words(code_a, code_b) | {"TO", "BID"}
+    ta, tb = _words(sb.value(a, "fixture_type"), drop), _words(sb.value(b, "fixture_type"), drop)
+    if ta and tb and _jaccard(ta, tb) < 0.5:
+        return False
+    da, db = _words(sb.value(a, "description")), _words(sb.value(b, "description"))
+    if da and db and _jaccard(da, db) < 0.4:
+        return False
+    return True
+
+
+def option_diff(a, b) -> dict:
+    """Option fields that differ between two records of the same item (acrylic vs linen …)."""
+    diff = {}
+    for k in OPTION_FIELDS:
+        va, vb = sb.value(a, k), sb.value(b, k)
+        if va and vb and _jaccard(_words(va), _words(vb)) < 0.6:
+            diff[k] = vb
+    return diff
+
+
+def _row(fx, *, code, source_key, source_name, file_id, item_pdf, item_image, origin) -> dict:
+    return {"fx": fx, "code": code, "key": code_key(code) if code else None, "source_key": source_key,
+            "file": source_name, "file_id": file_id, "item_pdf": item_pdf, "item_image": item_image,
+            "also_in": [], "options": [], "conflict_with": None, "filled_from": [], "from": origin}
+
+
+def rows_from_extraction(ctx: RunContext, extract_out: dict) -> list[dict]:
+    import json
+
+    rows = []
+    for key in extract_out.get("order") or list(extract_out.get("docs", {})):
+        d = extract_out["docs"].get(key) or {}
+        if d.get("vision"):
+            rows += rows_from_vision(ctx, key, d)
+            continue
+        if not d.get("review_json"):
+            continue
+        review = json.loads((ctx.run_dir / d["review_json"]).read_text(encoding="utf-8"))
+        info = {f["fixture_id"]: f for f in d.get("fixtures", [])}
+        for fxd in (review.get("extraction") or {}).get("fixtures") or []:
+            meta = info.get(fxd.get("fixture_id"), {})
+            img = meta.get("item_image")
+            fx = sb.fixture_from_review(fxd, str(ctx.run_dir / img) if img else None)
+            code = sb.value(fx, "spec_number") or fx.fixture_id
+            row = _row(fx, code=str(code), source_key=key, source_name=d["name"], file_id=d.get("file_id"),
+                       item_pdf=meta.get("item_pdf"), item_image=img, origin="extraction")
+            row["pages"] = list(meta.get("pages") or fxd.get("pages") or [])
+            row["drawing_pages"] = list(meta.get("drawing_pages") or [])
+            rows.append(row)
+    return rows
+
+
+def correct_extraction(ctx: RunContext, rows: list[dict], extract_out: dict, redact_out: dict) -> tuple[list[dict], list[str]]:
+    """Tag list / cut-off codes / finish codes per document, then Claude checks every row on its pages."""
+    from .reconcile import page_texts, reconcile_doc, recover_codes, verify_rows
+
+    paths = {d["key"]: ctx.run_dir / d["path"] for d in redact_out.get("docs", []) if d.get("path")}
+    expected = [e["code"] for e in extract_out.get("expected_codes") or []]
+    out, notes = [], []
+    order = []
+    for r in rows:
+        if r["source_key"] not in order:
+            order.append(r["source_key"])
+    for key in order:
+        doc_rows = [r for r in rows if r["source_key"] == key]
+        if all(r["from"] == "extraction" for r in doc_rows):
+            fixed, n = reconcile_doc(ctx, doc_rows, paths.get(key), expected)
+            out += fixed
+            notes += n
+        else:
+            out += doc_rows
+    for n in notes:
+        ctx.log(n, stage="combine")
+    notes += verify_rows(ctx, out, paths)
+    texts = {}
+    for key in order:
+        try:
+            texts[key] = "\n".join(page_texts(paths[key])) if paths.get(key) and paths[key].exists() else ""
+        except Exception:  # noqa: BLE001 - no text layer: codes are not checked against the document
+            texts[key] = ""
+    renamed = recover_codes(out, texts, expected)
+    for n in renamed:
+        ctx.log(n, stage="combine")
+    return out, notes
+
+
+def scrub_entities(ctx: RunContext, redact_out: dict, project_name: str | None) -> list[dict]:
+    """The redactor's names PLUS every variant it matched in the documents ("InterCon TSQ", "IHG-MR", the
+    designer's street address and website), read from its report. The redactor returns only one name per
+    party; the variants live in the report's "register variant '…'" reasons."""
+    import csv
+
+    ents = [dict(e) for e in redact_out.get("scrub_entities") or []]
+    by_id = {f"E{i}": e for i, e in enumerate(redact_out.get("entities") or [], 1)}
+    extra: dict[str, set[str]] = {}
+    rep = ((redact_out.get("files") or {}).get("report") or {}).get("path")
+    if rep and (ctx.run_dir / rep).exists():
+        try:
+            with open(ctx.run_dir / rep, newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    m = re.search(r"register variant '([^']{4,120})'", row.get("why") or "")
+                    ent = by_id.get((row.get("entity") or "").strip())
+                    if m and ent is not None:
+                        extra.setdefault(ent.get("name") or "", set()).add(m.group(1))
+        except (OSError, csv.Error) as exc:
+            ctx.log(f"Redaction report unreadable for name variants ({exc})", stage="combine", level="warn")
+    for e in ents:
+        e["variants"] = sorted(set(e.get("variants") or []) | extra.get(e.get("name") or "", set()))
+    if project_name:
+        ents.append({"type": "project", "name": project_name})
+    return ents
+
+
+STOP_WORDS = {"THE", "AND", "FOR", "WITH", "OF", "IN", "ON", "AT", "TO", "A", "AN", "EACH", "PER", "QTY", "QUANTITY",
+              "CUSTOM", "NEW", "LIGHT", "LIGHTS", "LIGHTING", "FIXTURE", "ITEM", "TYPE", "SPEC", "SPECS", "PDF",
+              "PLEASE", "QUOTE", "ALL", "AREA", "ROOM"}
+
+
+def short_name(text: str | None, words: int = 6) -> str:
+    """'Otto's Custom Chandelier — bespoke single-tier ring…' -> "Otto's Custom Chandelier"."""
+    s = re.split(r"\s[—–-]\s|[,;:(]", str(text or ""), maxsplit=1)[0]
+    return " ".join(s.split()[:words])
+
+
+def sig_words(*texts) -> set[str]:
+    """Significant words, singular: 'Bull Silhouettes: 36' -> {'BULL', 'SILHOUETTE'}."""
+    out = set()
+    for t in texts:
+        for w in _norm(t).split():
+            if w.isdigit() or len(w) < 3 or w in STOP_WORDS:
+                continue
+            out.add(w[:-1] if w.endswith("S") and not w.endswith("SS") and len(w) > 3 else w)
+    return out - STOP_WORDS
+
+
+def row_words(r: dict) -> set[str]:
+    stem = re.sub(r"\.[A-Za-z0-9]+$", "", str(r.get("file") or ""))
+    return sig_words(sb.value(r["fx"], "fixture_type"), sb.value(r["fx"], "description"), r.get("folder"), stem)
+
+
+def rows_from_vision(ctx: RunContext, key: str, d: dict) -> list[dict]:
+    """Rows Claude read from the page images of a document the extraction service found no fixtures in."""
+    from .bodyspec import folder_name_for
+
+    vis = d["vision"]
+    rows = []
+    for i, it in enumerate(vis["fixtures"], 1):
+        values = {"fixture_type": it.get("fixture_type"), "spec_number": it.get("code"),
+                  "description": it.get("description"), "material": it.get("material"), "finish": it.get("finish"),
+                  "lamping": it.get("lamping"), "dimensions_spec": it.get("dimensions"), "shade": it.get("shade"),
+                  "mounting": it.get("mounting"), "quantity": it.get("quantity"), "notes": it.get("notes")}
+        name = it.get("name") or short_name(it.get("description")) or it.get("fixture_type")
+        folder = folder_name_for({"code": it.get("code"), "name": name}, i)
+        img = vis.get("image")
+        fx = sb.fixture_from_fields(folder, values, str(ctx.run_dir / img) if img else None)
+        row = _row(fx, code=it.get("code") or folder, source_key=key, source_name=d["name"], file_id=d.get("file_id"),
+                   item_pdf=vis.get("source_pdf"), item_image=img, origin="vision")
+        row["folder"] = folder
+        row["qty_doc"] = it.get("quantity")
+        row["drawing_pages"] = list(it.get("drawing_pages") or [])
+        rows.append(row)
+    return rows
+
+
+def rows_from_unmatched_body(ctx: RunContext, body: dict, extract_out: dict, rows: list[dict]) -> tuple[list[dict], list[str]]:
+    """Fixtures the email describes that no document row covers (e.g. the document was a picture the extraction
+    service and Claude could not read as a fixture). Added when a document with no fixtures matches the fixture by
+    name, or when the email line itself carries dimensions or a finish; otherwise noted for review."""
+    from .bodyspec import folder_name_for
+    from .extract import render_first_page
+
+    added, notes = [], []
+    empty_docs = [(k, d) for k, d in (extract_out.get("docs") or {}).items() if not d.get("fixture_count")]
+    for i, f in enumerate(body.get("fixtures") or [], 1):
+        fields = f.get("fields") or {}
+        desc = fields.get("description") or f.get("text") or ""
+        head = sig_words(" ".join(desc.split()[:6]))
+        if f.get("code") and match_code(f["code"], [r["code"] for r in rows + added if r.get("code")]):
+            continue  # the email talks about an item the documents already have (a change, not a new item)
+        if not head or any(head & row_words(r) for r in rows + added):
+            continue
+        doc = next(((k, d) for k, d in empty_docs
+                    if head & sig_words(re.sub(r"\.[A-Za-z0-9]+$", "", d.get("name") or ""))), None)
+        if doc is None and not (f.get("dimensions") or f.get("finish")):
+            notes.append(f"The email describes {desc[:80]!r} but no document row covers it and it has no dimensions "
+                         "or finish, so it was not added to the sheet.")
+            continue
+        values = {"fixture_type": None, "spec_number": f.get("code"), "description": desc,
+                  "material": fields.get("material"), "finish": fields.get("finish"),
+                  "dimensions_spec": fields.get("dimensions"), "shade": fields.get("shade"),
+                  "quantity": f.get("qty"), "notes": "From the email body" + (f"; see {doc[1]['name']}" if doc else "")}
+        folder = folder_name_for({"code": f.get("code"), "name": short_name(desc)}, i)
+        pdf, img = None, None
+        if doc:
+            src = next((x for x in ctx.load_output("redact").get("docs", []) if x.get("key") == doc[0]), None)
+            if src:
+                pdf = src["path"]
+                dest = ctx.run_dir / "extraction" / doc[0] / "body_item_page1.jpg"
+                try:
+                    render_first_page(ctx.run_dir / pdf, dest)
+                    img = ctx.rel(dest)
+                except Exception as exc:  # noqa: BLE001 - the row is still useful without a picture
+                    ctx.log(f"{doc[1]['name']}: page image failed ({exc})", stage="combine", level="warn")
+        fx = sb.fixture_from_fields(folder, values, str(ctx.run_dir / img) if img else None)
+        row = _row(fx, code=f.get("code") or folder, source_key=doc[0] if doc else "body",
+                   source_name=doc[1]["name"] if doc else "email body", file_id=doc[1].get("file_id") if doc else None,
+                   item_pdf=pdf, item_image=img, origin="body")
+        row["folder"] = folder
+        row["qty_doc"] = None
+        if f.get("qty"):
+            row["qty_body"] = f["qty"]
+            row["qty_source"] = f"body ({SOURCE_TITLES.get(f.get('source'), f.get('source') or 'email')})"
+            row["qty_body_text"] = (f.get("text") or "")[:200]
+        added.append(row)
+        ctx.log(f"Added from the email body: {desc[:90]!r}" + (f" (document: {doc[1]['name']})" if doc else ""),
+                stage="combine")
+    return added, notes
+
+
+def rows_from_body(ctx: RunContext, redact_out: dict) -> list[dict]:
+    rows = []
+    for d in redact_out.get("docs", []):
+        if d["source"] != "generated" or not d.get("readable"):
+            continue
+        it = d["item"]
+        opts = it.get("options") or []
+        notes = it.get("notes")
+        values = {"fixture_type": it.get("fixture_type"), "spec_number": it.get("code"),
+                  "description": it.get("description") or it.get("name"), "material": it.get("material"),
+                  "finish": it.get("finish"), "lamping": it.get("lamping"), "dimensions_spec": it.get("dimensions"),
+                  "shade": it.get("shade"), "switch_type": it.get("switch_type"), "cord_color": it.get("cord_color"),
+                  "mounting": it.get("mounting"), "quantity": it.get("quantity"), "notes": notes}
+        photo = d["photos"][0] if d.get("photos") else None
+        fx = sb.fixture_from_fields(d["folder"], values, str(ctx.run_dir / photo) if photo else None)
+        row = _row(fx, code=it.get("code") or d["folder"], source_key=d["key"], source_name="email body",
+                   file_id=None, item_pdf=d["path"], item_image=photo, origin="body")
+        row["options"] = [f"OPTION {i}: {o}" for i, o in enumerate(opts, 1)] if len(opts) > 1 else []
+        row["extra_photos"] = d.get("photos", [])[1:]
+        row["ref_photos"] = d.get("ref_photos", [])
+        row["folder"] = d["folder"]
+        row["qty_doc"] = None
+        if it.get("quantity"):
+            row["qty_body"] = it["quantity"]
+            row["qty_source"] = f"body ({SOURCE_TITLES.get(it.get('source'), it.get('source') or 'email')})"
+            row["qty_body_text"] = (it.get("text") or "")[:200]
+        rows.append(row)
+    return rows
+
+
+def dedupe(rows: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    """First occurrence wins; blanks are filled from later duplicates; option variants fold into
+    one row; a real conflict keeps both rows. Returns (rows, duplicates, conflicts)."""
+    kept: list[dict] = []
+    by_key: dict[str, list[dict]] = {}
+    dups, conflicts = [], []
+    for r in rows:
+        if not r["key"]:
+            kept.append(r)
+            continue
+        group = by_key.setdefault(r["key"], [])
+        match = next((g for g in group if same_item(g["fx"], r["fx"], g["code"], r["code"])), None)
+        if match is None:
+            if group:
+                r["conflict_with"] = group[0]["code"]
+                conflicts.append({"code": r["code"], "file": r["file"], "first": group[0]["code"],
+                                  "first_file": group[0]["file"]})
+            group.append(r)
+            kept.append(r)
+            continue
+        diff = option_diff(match["fx"], r["fx"])
+        if diff:
+            if not match["options"]:
+                first = {k: sb.value(match["fx"], k) for k in OPTION_FIELDS if k in diff}
+                match["options"].append("OPTION 1: " + "; ".join(f"{k.upper()}: {v}" for k, v in first.items()))
+            match["options"].append(f"OPTION {len(match['options']) + 1}: "
+                                    + "; ".join(f"{k.upper()}: {v}" for k, v in diff.items()))
+        for k in TEXT_FIELDS + ("quantity",):
+            if sb.value(match["fx"], k) in (None, "") and sb.value(r["fx"], k) not in (None, ""):
+                match["fx"].fields[k] = r["fx"].fields[k]
+                match["filled_from"].append(f"{k} from {r['file']}")
+        if not match["item_image"] and r["item_image"]:
+            match["item_image"] = r["item_image"]
+            match["fx"].image_path = r["fx"].image_path
+        if not match["item_pdf"] and r["item_pdf"]:
+            match["item_pdf"] = r["item_pdf"]
+        match["also_in"].append(r["file"])
+        dups.append({"code": r["code"], "file": r["file"], "kept": match["code"], "kept_file": match["file"],
+                     "options": bool(diff)})
+    return kept, dups, conflicts
+
+
+def apply_quantities(rows: list[dict], body: dict, drop: set[str] | None = None) -> list[dict]:
+    """Body quantities win over the document. Both values and the provenance are recorded.
+
+    A statement with a code goes to that code. Otherwise it goes to the one row whose words it shares
+    ("Bull Silhouettes: 36" -> the bull silhouette row); a lone statement with a lone row goes to that row.
+    When it names several rows of the same document (two variants of one design) the total is recorded in
+    their notes instead of being copied to each."""
+    drop = drop or set()
+    for r in rows:
+        q = sb.value(r["fx"], "quantity")
+        if r["from"] == "extraction":
+            r["qty_doc"] = q if isinstance(q, int) else None
+    unassigned = []
+    codes = [r["code"] for r in rows if r["code"]]
+    room_counts = {m.get("rooms") for m in body.get("room_multipliers") or []}
+    stmts = [q for q in body.get("quantities") or []  # a room count is a multiplier, never an item quantity
+             if not (q.get("qty") in room_counts and re.search(rf"\b{q.get('qty')}\s*(?:guest\s*)?(?:rooms?|guestrooms?|keys|units|suites)\b",
+                                                                 q.get("text") or "", re.I))]
+    uncoded = [q for q in stmts if not q.get("code")]
+    words = {id(r): row_words(r) - drop for r in rows}
+    for q in stmts:
+        qty = q.get("qty")
+        if not isinstance(qty, int) or qty <= 0:
+            unassigned.append({**q, "why": "not a positive whole number"})
+            continue
+        targets: list[dict] = []
+        if q.get("code"):
+            m = match_code(q["code"], codes)
+            if m:
+                targets = [r for r in rows if r["code"] == m]
+            else:
+                k = code_key(q["code"])
+                targets = [r for r in rows if r["key"] == k]
+        else:
+            qw = sig_words(re.sub(r"\d+", " ", q.get("text") or ""), q.get("fixture")) - drop
+            scored = [(len(qw & words[id(r)]), r) for r in rows]
+            best = max((s for s, _ in scored), default=0)
+            if best > 0:
+                targets = [r for s, r in scored if s == best]
+            elif len(rows) == 1 and len(uncoded) == 1:
+                targets = rows
+        if len(targets) > 1 and not q.get("code") and len({t["source_key"] for t in targets}) == 1:
+            for t in targets:
+                notes = sb.value(t["fx"], "notes")
+                sb.set_value(t["fx"], "notes", "; ".join(x for x in [notes, f"Email quantity for this group: "
+                                                                     f"'{q.get('text') or qty}' (split not stated)"] if x))
+            unassigned.append({**q, "why": f"total for {len(targets)} variants of one design (noted on each row)"})
+            continue
+        if len(targets) != 1:
+            unassigned.append({**q, "why": "matches no item" if not targets else "matches several items"})
+            continue
+        t = targets[0]
+        src = SOURCE_TITLES.get(q.get("source"), q.get("source"))
+        t["qty_body"] = qty
+        t["qty_body_text"] = q.get("text")
+        t["qty_source"] = f"body ({src})"
+        sb.set_quantity(t["fx"], qty, f"email body: {q.get('text') or qty}"[:200])
+    for r in rows:
+        if r["from"] == "body" and r.get("qty_body") and sb.value(r["fx"], "quantity") in (None, ""):
+            sb.set_quantity(r["fx"], r["qty_body"], f"email body: {r.get('qty_body_text') or r['qty_body']}"[:200])
+    unassigned += apply_room_multipliers(rows, body, words, drop)
+    for r in rows:
+        r["body_overrode"] = r.get("qty_doc") is not None and r.get("qty_body") is not None and r["qty_doc"] != r["qty_body"]
+        if r.get("qty_body") is None and not r.get("qty_rooms"):
+            r["qty_source"] = "document" if r.get("qty_doc") is not None else r.get("qty_source")
+    return unassigned
+
+
+def apply_room_multipliers(rows: list[dict], body: dict, words: dict, drop: set[str]) -> list[dict]:
+    """Decision 27 Sep (Jordan with the team): when the email gives a room count for named items, each named item's
+    QTY = its per-room quantity (the document's QTY, 1 if the document has none) x rooms. A quantity the email states
+    for that item wins; a room count that names no item is ignored upstream; model-room RFQs multiply too."""
+    unassigned = []
+    codes = [r["code"] for r in rows if r["code"]]
+    for m in body.get("room_multipliers") or []:
+        rooms = m.get("rooms")
+        if not isinstance(rooms, int) or rooms < 2:
+            continue
+        hit: list[dict] = []
+        for name in m.get("items") or []:
+            code = match_code(name, codes) if any(ch.isdigit() for ch in name) else None
+            if code:
+                targets = [r for r in rows if r["code"] == code]
+            else:
+                w = sig_words(name) - drop
+                scores = [(len(w & words[id(r)]), r) for r in rows] if w else []
+                best = max((sc for sc, _ in scores), default=0)
+                targets = [r for sc, r in scores if best and sc == best]
+            if not targets:
+                unassigned.append({"qty": rooms, "text": m.get("text"), "code": None,
+                                   "why": f"room count: no item matches {name!r}"})
+            hit += [t for t in targets if t not in hit]
+        for r in hit:
+            if r.get("qty_body") is not None or r.get("qty_rooms"):
+                continue  # an explicit email quantity for this item wins
+            per = r.get("qty_doc") if isinstance(r.get("qty_doc"), int) and r.get("qty_doc") > 0 else None
+            base = per or 1
+            r["qty_rooms"], r["qty_per_room"] = rooms, base
+            r["qty_source"] = f"{'document' if per else '1 (assumed)'} per room x {rooms} rooms (email)"
+            sb.set_quantity(r["fx"], base * rooms, f"{base} per room x {rooms} rooms: {m.get('text') or ''}"[:200])
+            note = (f"QTY = {base} per room x {rooms} rooms" + ("" if per else " (1 per room assumed: the document "
+                    "gives no quantity)") + f"; email: '{(m.get('text') or '')[:120]}'")
+            old = sb.value(r["fx"], "notes")
+            sb.set_value(r["fx"], "notes", "; ".join(x for x in [old, note] if x))
+    return unassigned
+
+
+CCT_RE = re.compile(r"\b(\d{4})\s?K\b", re.I)
+CHANGE_KEYS = {"finish": "finish", "material": "material", "lamping": "lamping", "shade": "shade",
+               "mounting": "mounting", "dimensions": "dimensions_spec"}
+
+
+def apply_changes(ctx: RunContext, rows: list[dict], body: dict) -> list[str]:
+    """Decision 4 Oct 2026 (MonteCedro): a change the client asks for to an item already in the documents
+    ("DF-02 to DF-06 at 3000K", "DF-06 in bronze instead of satin brass") is applied to that row — the email is
+    newer than the document — and written into NOTES so the factory sees what was revised. Quantities are
+    handled by apply_quantities. Returns review notes for changes that match no single item."""
+    notes: list[str] = []
+    codes = [r["code"] for r in rows if r.get("code")]
+    for ch in body.get("changes") or []:
+        targets: list[dict] = []
+        if ch.get("code"):
+            m = match_code(ch["code"], codes)
+            targets = [r for r in rows if r["code"] == m] if m else [r for r in rows if r["key"] == code_key(ch["code"])]
+        elif ch.get("item"):
+            w = sig_words(ch["item"])
+            scored = [(len(w & row_words(r)), r) for r in rows]
+            best = max((s for s, _ in scored), default=0)
+            targets = [r for s, r in scored if best and s == best]
+        quote = (ch.get("text") or ch.get("value") or "")[:120]
+        if len(targets) != 1:
+            notes.append(f"Email change not applied ({'no matching item' if not targets else 'several items match'}): "
+                         f"'{quote}'")
+            continue
+        r, field, val = targets[0], ch.get("field") or "other", str(ch.get("value") or "").strip()
+        if field == "cct":
+            m = CCT_RE.search(val)
+            new = f"{m.group(1)}K" if m else val.upper()
+            old = sb.value(r["fx"], "lamping") or ""
+            if CCT_RE.search(old):
+                was = ", ".join(dict.fromkeys(f"{x}K" for x in CCT_RE.findall(old)))
+                sb.put(r["fx"], "lamping", CCT_RE.sub(new, old))
+            else:
+                was = None
+                sb.put(r["fx"], "lamping", "; ".join(x for x in [old, new] if x))
+            note = f"CLIENT REVISION: CCT {new}" + (f" (document: {was})" if was and was != new else "")
+        elif field in CHANGE_KEYS:
+            key = CHANGE_KEYS[field]
+            old = sb.value(r["fx"], key)
+            sb.put(r["fx"], key, val.upper())
+            note = f"CLIENT REVISION: {field.upper()} {val.upper()}" + (f" (document: {old})" if old else "")
+        else:
+            note = f"CLIENT REQUEST: {val}"
+        prev = sb.value(r["fx"], "notes")
+        sb.put(r["fx"], "notes", "; ".join(x for x in [prev, note] if x))
+        r.setdefault("changes", []).append(note)
+        ctx.log(f"{r['code']}: {note} — from the email: '{quote}'", stage="combine")
+    return notes
+
+
+def add_crops(ctx: RunContext, rows: list[dict], doc_paths: dict) -> None:
+    """Cut each item's product photo out of its PDF (see crops.py). The crop becomes column A and <CODE>.jpg;
+    the whole page stays in the item folder as <CODE> PAGE.jpg."""
+    from .crops import crop_items
+
+    by_doc: dict[str, list[dict]] = {}
+    for r in rows:
+        if r.get("from") == "extraction" and r.get("pages") and r.get("code"):
+            by_doc.setdefault(r["source_key"], []).append(r)
+    for key, doc_rows in by_doc.items():
+        src = doc_paths.get(key)
+        if not src or not src.exists() or src.suffix.lower() != ".pdf":
+            continue
+        try:
+            crops = crop_items(src, [{"code": r["code"], "pages": r["pages"]} for r in doc_rows],
+                               ctx.run_dir / "crops" / key)
+        except Exception as exc:  # noqa: BLE001 - whole pages are still there
+            ctx.log(f"Product photo crops failed for {doc_rows[0]['file']} ({exc}); whole pages used",
+                    stage="combine", level="warn")
+            continue
+        for r in doc_rows:
+            crop = crops.get(r["code"])
+            if not crop:
+                continue
+            r["page_image"] = r["item_image"]
+            r["item_image"] = ctx.rel(crop)
+            r["fx"].image_path = str(crop)
+        missing = [r["code"] for r in doc_rows if r["code"] not in crops]
+        ctx.log(f"{doc_rows[0]['file']}: product photo cut out for {len(crops)}/{len(doc_rows)} item(s)"
+                + (f"; whole page kept for {', '.join(missing[:8])}" if missing else ""), stage="combine")
+
+
+def model_room_decision(body: dict) -> tuple[bool, str]:
+    mr = body.get("model_room") or {}
+    if not mr.get("requested"):
+        return False, "The email does not mention a model room, so MODEL ROOM COST (Q) stays blank."
+    sig = (mr.get("signals") or [""])[0]
+    extra = " (pricing words present)" if mr.get("pricing_requested") else ""
+    # Decision 3 Oct 2026: never pre-fill MODEL ROOM COST (Q); the column stays blank for the client to fill.
+    return False, f"The email mentions a model room{extra}: “{sig[:160]}”. MODEL ROOM COST (Q) is left blank for the client to fill."
+
+
+def render_drawings(ctx: RunContext, r: dict, src) -> list[str]:
+    """Each drawing page of an item as a whole-page JPEG (decision 27 Sep: the drawing is the whole page)."""
+    import pypdfium2 as pdfium
+
+    out = []
+    if not src or not src.exists() or not r.get("drawing_pages"):
+        return out
+    pdf = pdfium.PdfDocument(str(src))
+    try:
+        for p in r["drawing_pages"][:12]:
+            if not 1 <= p <= len(pdf):
+                continue
+            page = pdf[p - 1]
+            try:
+                w, h = page.get_size()
+                pil = page.render(scale=min(2400 / max(w, h, 1), 4.0)).to_pil().convert("RGB")
+            finally:
+                page.close()
+            dest = ctx.run_dir / "drawings" / r["source_key"] / f"{dropbox_safe(r['code'], 'ITEM')}_p{p}.jpg"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            pil.save(dest, "JPEG", quality=88)
+            out.append(ctx.rel(dest))
+    finally:
+        pdf.close()
+    return out
+
+
+def plan_items(ctx: RunContext, rows: list[dict], doc_paths: dict | None = None) -> tuple[list[dict], list[str]]:
+    """<CODE>/<CODE>.pdf|.jpg (+ <CODE> DRAWING n.jpg) for every kept row; a conflicting second row gets ' (2)'."""
+    items, notes = [], []
+    doc_paths = doc_paths or {}
+    used: dict[str, int] = {}
+    for r in rows:
+        folder = dropbox_safe(r.get("folder") or r["code"], "ITEM")
+        n = used.get(folder.upper(), 0) + 1
+        used[folder.upper()] = n
+        suffix = f" ({n})" if n > 1 else ""
+        files = []
+        if r["item_pdf"]:
+            files.append({"kind": "item_pdf", "local": r["item_pdf"], "name": f"{folder}{suffix}.pdf"})
+        imgs = [r["item_image"]] if r["item_image"] else []
+        imgs += r.get("extra_photos") or []
+        for j, img in enumerate(imgs):
+            extra = f" ({n + j})" if j else suffix
+            files.append({"kind": "item_image", "local": img, "name": f"{folder}{extra}.jpg"})
+        # Decision 4 Oct 2026: <CODE>.jpg is the cropped product photo; the whole page is <CODE> PAGE.jpg.
+        if r.get("page_image"):
+            files.append({"kind": "item_image", "local": r["page_image"], "name": f"{folder}{suffix} PAGE.jpg"})
+        # Decision 3 Oct 2026: email photos that fit no single item are copied into every item folder.
+        for k, ref in enumerate(r.get("ref_photos") or [], 1):
+            files.append({"kind": "item_image", "local": ref, "name": f"{folder}{suffix} REFERENCE {k}.jpg"})
+        try:
+            drawings = render_drawings(ctx, r, doc_paths.get(r.get("source_key")))
+        except Exception as exc:  # noqa: BLE001 - the item is still delivered without its drawings
+            drawings = []
+            notes.append(f"{r['code']}: drawing pages could not be rendered ({exc}).")
+        for j, d in enumerate(drawings, 1):
+            files.append({"kind": "item_drawing", "local": d, "name": f"{folder}{suffix} DRAWING {j}.jpg"})
+        r["drawings"] = len(drawings)
+        if n > 1:
+            notes.append(f"Item code {r['code']} appears as two different items ({r['file']} vs the first); both "
+                         f"were kept, the second as '{folder}{suffix}'.")
+        if not r["item_pdf"] and r["from"] == "extraction":
+            notes.append(f"{r['code']}: no item PDF to deliver (page split failed on the service).")
+        r["folder"] = folder
+        items.append({"code": r["code"], "folder": folder, "files": files})
+    return items, notes
+
+
+def run(ctx: RunContext) -> dict:
+    decision = ctx.load_output("decide") or {}
+    body = ctx.load_output("analyze_body") or {}
+    redact_out = ctx.load_output("redact") or {}
+    extract_out = ctx.load_output("extract") or {}
+    project = decision["project"]
+    review_notes: list[str] = []
+
+    if extract_out.get("skipped"):
+        rows = rows_from_body(ctx, redact_out)
+        dups, conflicts = [], []
+    else:
+        raw_rows, fix_notes = correct_extraction(ctx, rows_from_extraction(ctx, extract_out), extract_out, redact_out)
+        review_notes += fix_notes
+        rows, dups, conflicts = dedupe(raw_rows)
+        extra, notes = rows_from_unmatched_body(ctx, body, extract_out, rows)
+        rows += extra
+        review_notes += notes
+    if not rows:
+        raise StageFailure("weak_extraction", "There are no items to put on the factory sheet.",
+                           tried=["Read every extraction review file and the email body"])
+    unassigned = apply_quantities(rows, body, drop=sig_words(project.get("name")))
+    review_notes += apply_changes(ctx, rows, body)
+    for r in rows:
+        if r["options"]:
+            notes = sb.value(r["fx"], "notes")
+            sb.set_value(r["fx"], "notes", "\n".join([n for n in [notes] if n] + ["QUOTE EACH OPTION:"] + r["options"]))
+    q_yes, q_reason = model_room_decision(body)
+    doc_paths = {d["key"]: ctx.run_dir / d["path"] for d in redact_out.get("docs", []) if d.get("path")}
+    add_crops(ctx, rows, doc_paths)
+    items, item_notes = plan_items(ctx, rows, doc_paths)
+    review_notes += item_notes
+
+    out_dir = ctx.run_dir / "combined"
+    sheet_name = f"{project['folder']} Factory Sheet.xlsx"
+    sheet = out_dir / sheet_name
+    report = sb.build([r["fx"] for r in rows], sheet, project["name"])
+    if not report.get("ok"):
+        raise StageFailure("configuration", "The factory sheet failed its structural check before post-processing: "
+                           + "; ".join(report.get("problems") or [])[:400],
+                           tried=["Built the sheet once with the vendored bloom_rfq workbook builder"])
+    patterns = sb.name_patterns(scrub_entities(ctx, redact_out, project.get("name")))
+    post = sb.postprocess(sheet, n_rows=len(rows), row_codes=[r["code"] for r in rows], q_yes=q_yes,
+                          patterns=patterns, images_before=report["images"])
+    if not post.recheck["ok"]:
+        raise StageFailure("configuration", "The factory sheet failed its re-check after post-processing: "
+                           + "; ".join(post.recheck["problems"])[:400],
+                           tried=["Wrote Q and scrubbed names with openpyxl", "Re-ran the structural check"])
+    left = sb.leak_check(sheet, len(rows), patterns)
+    if left:
+        raise StageFailure("redaction_flagged",
+                           "A client/party name is still in the factory sheet after cleaning: " + "; ".join(left[:6]),
+                           tried=["Removed every redactor name and variant from the item rows",
+                                  "Removed project/party labels", "Re-read every item cell"])
+    if dups:
+        ctx.log(f"Deduped {len(dups)} repeated item(s) across documents: "
+                + ", ".join(f"{d['code']} ({d['file']})" for d in dups[:6]), stage="combine")
+    if conflicts:
+        review_notes.append("Same item code, different items: " + ", ".join(
+            f"{c['code']} in {c['file']} vs {c['first_file']}" for c in conflicts) + " — both rows kept.")
+    if unassigned:
+        review_notes.append(f"{len(unassigned)} body quantity statement(s) could not be matched to one item.")
+    if post.scrubbed:
+        ctx.log(f"Scrubbed {sum(len(s['names']) for s in post.scrubbed)} name(s) from {len(post.scrubbed)} cell(s)",
+                stage="combine", level="warn")
+    ctx.log(f"Factory sheet: {len(rows)} row(s), Q={'Yes' if q_yes else 'blank'}, "
+            f"{report['images']} image(s) — {sheet_name}", stage="combine")
+
+    items_view = []
+    for r in rows:
+        items_view.append({
+            "code": r["code"], "name": sb.value(r["fx"], "description") or sb.value(r["fx"], "fixture_type"),
+            "fixture_type": sb.value(r["fx"], "fixture_type"), "option": "; ".join(r["options"]) or None,
+            "qty": sb.value(r["fx"], "quantity"), "qty_doc": r.get("qty_doc"), "qty_body": r.get("qty_body"),
+            "qty_body_text": r.get("qty_body_text"), "qty_source": r.get("qty_source"),
+            "body_overrode": r.get("body_overrode", False), "file": r["file"], "file_id": r["file_id"],
+            "from": r["from"], "also_in": r["also_in"], "conflict_with": r["conflict_with"], "folder": r["folder"],
+            "image": bool(r["item_image"]), "filled_from": r["filled_from"], "drawings": r.get("drawings", 0),
+            "qty_rooms": r.get("qty_rooms"), "qty_per_room": r.get("qty_per_room"),
+            "changes": r.get("changes", []), "cropped": bool(r.get("page_image")),
+        })
+    ctx.db.update_run(ctx.run_id, item_count=len(rows))
+    return {
+        "items": items_view,
+        "item_files": items,
+        "sheet": {"path": ctx.rel(sheet), "name": sheet_name, "rows": len(rows), "images": report["images"],
+                  "verify": {"ok": report.get("ok"), "problems": report.get("problems")}, "recheck": post.recheck},
+        "model_room": {"q_yes": q_yes, "reason": q_reason, "quantities": (body.get("model_room") or {}).get("quantities", [])},
+        "scrubbed": post.scrubbed,
+        "scrub_names": [n for n, _ in patterns],
+        "duplicates": dups,
+        "conflicts": conflicts,
+        "unassigned_quantities": unassigned,
+        "overrides": [i for i in items_view if i["body_overrode"]],
+        "review_notes": review_notes,
+    }
+
+
+def summary_line(out: dict) -> str:
+    mr = "Q=Yes" if (out.get("model_room") or {}).get("q_yes") else "Q blank"
+    return (f"{len(out.get('items', []))} row(s), {mr}, {len(out.get('overrides', []))} qty override(s), "
+            f"{len(out.get('scrubbed', []))} cell(s) scrubbed")

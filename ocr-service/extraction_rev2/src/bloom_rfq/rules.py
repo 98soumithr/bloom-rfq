@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Iterable
 
 from .normalize import clean, normalize_quantity, split_material_finish
+from . import review_fixes
 from .schema import Evidence, FixtureRecord, PageData, Status
 
 
@@ -113,6 +114,15 @@ def _alias_pattern() -> re.Pattern[str]:
 
 
 ALIASES["shade"] += ("SHADE STYLE",)
+
+# Bloom's 25-column sheet (31 Oct 2026) added DIMMABLE, UL/ETL and cUL/cETL.
+# Every label below is already part of LABEL_PATTERN - DIMMABLE/DIMMING/DIMMER
+# through LAMP_SUBFIELDS, the UL ones through BOUNDARY_LABELS - so mapping them
+# to fields does not change how any page is segmented. cUL/cETL has no label of
+# its own in the wild; it is found by the page-wide scan further down.
+ALIASES["dimmable"] = ("DIMMABLE", "DIMMING", "DIMMER")
+ALIASES["ul_etl"] = ("UL RATING", "UL LISTED", "UL LISTING", "UL APPROVED")
+ALIASES["cul_cetl"] = ()
 BOUNDARY_LABELS += ("UL APPROVED", "SUSPENSION", "LEAD TIME", "VENDOR", "VENDOR REP CONTACT", "MANUFACTURER CONTACT", "INSTRUCTIONS", "OFCI", "OFOI", "CFCI", "CFOI", "IMAGE FOR REFERENCE ONLY", "LOCATION", "PROJECT CODE", "PROJECT NAME", "AREA", "SHIP TO ADDRESS", "CATEGORY NAME", "SUPPLIER", "DOCS")
 LABEL_PATTERN = _alias_pattern()
 
@@ -926,7 +936,16 @@ def extract_rule_fields(record: FixtureRecord, pages: Iterable[PageData]) -> Non
     quantity_candidates = [(label, value, page) for page, parsed in parsed_pages for label, value in _values_for(parsed, "quantity") if label not in LAMP_SUBFIELDS]
     if quantity_candidates and record.fields["quantity"].status == Status.ABSENT:
         label, raw, page = quantity_candidates[0]
-        value, status = normalize_quantity(raw)
+        _qraw = raw
+        # The labelled value can bleed in the item code and the next
+        # label ("LT-18 3 Lot Item Quantity Locations ..."). Strip a
+        # leading token equal to this fixture's own code, and cut at the
+        # next label phrase, so only the quantity cell is normalised.
+        _fid = str(getattr(record, "fixture_id", "") or "")
+        if _fid:
+            _qraw = re.sub(r"(?i)^\s*" + re.escape(_fid) + r"\b\s*", "", _qraw)
+        _qraw = re.split(r"(?i)\bitem\s+quantity\b|\blocations?\b", _qraw, maxsplit=1)[0]
+        value, status = normalize_quantity(_qraw.strip() or raw)
         record.set_field("quantity", value, raw=raw, status=Status(status), confidence=0.9 if status == "confirmed" else 0.6, evidence=[_evidence("quantity", raw, page, label, 0.9)])
     if record.fields["quantity"].status == Status.ABSENT:
         for page in pages:
@@ -1059,3 +1078,287 @@ def extract_rule_fields(record: FixtureRecord, pages: Iterable[PageData]) -> Non
     if not record.fields["mounting"].value and record.fields["cord_color"].value:
         raw = str(record.fields["cord_color"].value)
         record.set_field("mounting", "PLUG-IN", raw=raw, status=Status.CONFIRMED, confidence=0.78, evidence=[_evidence("mounting", raw, pages[0], "cord implies plug-in connection", 0.78)], overwrite=True)
+
+    # Jordan Lach's sheet review, 9 Nov 2026. One post-pass; see
+    # review_fixes.py for each rule and the evidence behind it.
+    review_fixes.apply(record, list(pages))
+
+    extract_new_columns(record, list(pages), parsed_pages)
+
+# ------------------------------------------------- Bloom's three new columns
+# Columns I, M and N, to Jordan's written spec of 1 Nov 2026.
+#
+# Rule 2 - the ONLY values that may appear:
+#   I  DIMMABLE | NON DIMMING          plus ", <TYPE>" when a type is named
+#   M  UL LISTED | ETL LISTED | UL/ETL LISTED      plus ", DRY|DAMP|WET"
+#   N  cUL LISTED | cETL LISTED | CSA LISTED       plus ", DRY|DAMP|WET"
+#
+# The lower-case "c" in cUL / cETL is Jordan's, written three times in the
+# spec, so workbook.py must not uppercase these columns (patch 90).
+
+
+def _flat(text: str | None) -> str:
+    """Whitespace-normalised text.
+
+    Specs wrap mid-phrase - "UL Listed for Damp " + newline + "Locations", and
+    "non-" + newline + "dimmable" - so every pattern below runs on a
+    single-spaced copy and a line break cannot hide a match.
+    """
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", str(text).replace("-\n", "-")).strip()
+
+
+# Checked before the positive test, so "non-dimmable" never reads as dimmable.
+NON_DIM_RE = re.compile(
+    r"(?i)\bnon[-\s]?dimm\w*|\bnon[-\s]?dim\b|\bnot\s+dimmable\b|\bno\s+dimm(?:er|ers|ing)\b"
+)
+DIM_WORD_RE = re.compile(r"(?i)\bdimmable\b|\bdimming\b|\bdimmer\b")
+# Naming a dimming protocol is itself a statement that the fixture dims.
+DIM_TYPE_RE = re.compile(r"(?i)\b(0\s*-\s*10\s*V|ELV|MLV|TRIAC|DALI|PHASE[\s-]?(?:CUT|DIMMING))\b")
+# On a whole page, only the explicit words count: a schedule note such as
+# "refer to electrical drawings for dimming requirements" is about the
+# building's wiring, not about this fixture.
+PAGE_DIM_RE = re.compile(r"(?i)\bdimmable\b")
+
+
+_DIM_TYPE_ORDER = ("0-10V", "ELV", "MLV", "TRIAC", "DALI", "PHASE")
+
+
+def _dim_type(flat: str) -> str | None:
+    """Every dimming protocol named, in a stable order.
+
+    A cut sheet often lists several ("Dimming  ELV, 0-10V, TRIAC"); the factory
+    wants all of them, and a fixed order keeps the column consistent.
+    """
+    found = set()
+    for match in DIM_TYPE_RE.finditer(flat):
+        raw = re.sub(r"\s+", "", match.group(1)).upper()
+        if raw.startswith("0-10") or raw.startswith("010"):
+            found.add("0-10V")
+        elif raw.startswith("PHASE"):
+            found.add("PHASE")
+        else:
+            found.add(raw)
+    ordered = [t for t in _DIM_TYPE_ORDER if t in found]
+    return "/".join(ordered) or None
+
+
+def normalize_dimmable(text: str | None, *, page_wide: bool = False) -> str | None:
+    """-> "NON DIMMING" | "DIMMABLE" | "DIMMABLE, 0-10V" | None."""
+    flat = _flat(text)
+    if not flat:
+        return None
+    if NON_DIM_RE.search(flat):
+        return "NON DIMMING"
+    if not page_wide and re.match(r"(?i)^(?:no|none)\b", flat):
+        return "NON DIMMING"
+    hit = PAGE_DIM_RE.search(flat) if page_wide else (DIM_WORD_RE.search(flat) or DIM_TYPE_RE.search(flat))
+    if not hit:
+        if not page_wide and re.match(r"(?i)^yes\b", flat):
+            return "DIMMABLE"
+        return None
+    kind = _dim_type(flat)
+    return "DIMMABLE, %s" % kind if kind else "DIMMABLE"
+
+
+# Certification bodies. The lookarounds reject "-" as well as alphanumerics so
+# these cannot fire inside manufacturer catalogue numbers, which really do
+# contain the tokens: "LFP-CR-UL-VOLT PER EE-LENGTH", "QZ-PH-0-10V".
+def _bounded(body: str) -> re.Pattern[str]:
+    return re.compile(r"(?<![A-Za-z0-9-])(?:%s)(?![A-Za-z0-9-])" % body, re.I)
+
+
+CULUS_RE = _bounded(r"c\s*-?\s*UL\s*us")      # cULus = the US and Canadian marks together
+CUL_RE = _bounded(r"c\s*-?\s*UL(?:us)?")
+CETL_RE = _bounded(r"c\s*-?\s*ETL")
+CSA_RE = _bounded(r"CSA")
+UL_RE = _bounded(r"UL(?:us)?")
+ETL_RE = _bounded(r"ETL")
+
+LOC_RE = re.compile(r"(?i)\b(dry|damp|wet)\b")
+# dry/damp/wet are ordinary words, so only trust one in a listing phrase.
+LOC_CONTEXT_RE = re.compile(
+    r"(?i)\b(?:location|locations|listed|listing|rating|rated|suitable|label(?:ed|led)?)\b"
+)
+
+
+def _cert_bodies(flat: str) -> set[str]:
+    bodies: set[str] = set()
+    if CULUS_RE.search(flat):
+        bodies.update(("cUL", "UL"))
+    if CUL_RE.search(flat):
+        bodies.add("cUL")
+    if CETL_RE.search(flat):
+        bodies.add("cETL")
+    if CSA_RE.search(flat):
+        bodies.add("CSA")
+    # Plain UL / ETL, with the c-prefixed forms blanked out first so
+    # "UL & CUL" reports both, and "cETL" alone is never read as bare ETL.
+    stripped = CETL_RE.sub(" ", CUL_RE.sub(" ", flat))
+    if UL_RE.search(stripped):
+        bodies.add("UL")
+    if ETL_RE.search(stripped):
+        bodies.add("ETL")
+    return bodies
+
+
+def _location_near_cert(flat: str) -> str | None:
+    """A location only counts if it sits beside the certification it describes.
+
+    Scanning the whole page for "damp" would pick up a rating belonging to a
+    different fixture, so the window is tight.
+    """
+    for pattern in (CULUS_RE, CUL_RE, CETL_RE, CSA_RE, UL_RE, ETL_RE):
+        for cert in pattern.finditer(flat):
+            window = flat[max(0, cert.start() - 70):cert.end() + 90]
+            for loc in LOC_RE.finditer(window):
+                near = window[max(0, loc.start() - 55):loc.end() + 45]
+                if LOC_CONTEXT_RE.search(near):
+                    return loc.group(1).upper()
+    return None
+
+
+def _listing(flat: str, *, canadian: bool) -> str | None:
+    bodies = _cert_bodies(flat)
+    order = ("cUL", "cETL", "CSA") if canadian else ("UL", "ETL")
+    found = [b for b in order if b in bodies]
+    if not found:
+        return None
+    value = "%s LISTED" % "/".join(found)
+    location = _location_near_cert(flat)
+    return "%s, %s" % (value, location) if location else value
+
+
+def normalize_listing(text: str | None, *, canadian: bool) -> str | None:
+    """-> "UL LISTED" | "UL/ETL LISTED, DAMP" | "cUL LISTED" | None.
+
+    Jordan's rule: the certification alone fills the cell. "Must be UL Listed"
+    is enough; the location is added only when the spec states it.
+    """
+    flat = _flat(text)
+    return _listing(flat, canadian=canadian) if flat else None
+
+
+# ---- rule 3: take the moved text out of NOTES ------------------------------
+# A clause is removed only when it is ENTIRELY about dimming or certification.
+# Anything carrying other meaning stays, because losing a real instruction is
+# far worse than a value appearing twice.
+_MOVED_WORDS = {
+    "a", "all", "an", "and", "ansi", "appropriate", "approval", "approved", "be", "bear",
+    "certification", "certified", "code", "compliant", "compliance", "csa", "cetl", "cul",
+    "culus", "damp", "dim", "dimmable", "dimmer", "dimmers", "dimming", "driver", "dry",
+    "elv", "etl", "fixture", "fixtures", "for", "in", "included", "is", "are", "label",
+    "labeled", "labelled", "listed", "listing", "located", "location", "locations",
+    "luminaire", "luminaires", "mark", "marks", "mlv", "must", "nec", "nfpa", "no", "non",
+    "none", "nrtl", "of", "or", "osha", "per", "phase", "rated", "rating", "required",
+    "shall", "standards", "stickered", "suitable", "the", "to", "triac", "type", "ul",
+    "ulus", "v", "wet", "with", "yes", "dali", "cut", "accordance", "both", "it", "they",
+}
+# Split on sentence ends regardless of case: these notes are usually shouted in
+# capitals ("MUST BE UL LISTED AND LABELED. Finish samples..."), so a
+# lower-case-only rule would treat the whole note as one clause and keep it all.
+_CLAUSE_SPLIT = re.compile(r"(?:\r?\n|[;•]|\.\s+)")
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _is_moved_clause(clause: str) -> bool:
+    flat = _flat(clause)
+    if not flat:
+        return False
+    if not (DIM_WORD_RE.search(flat) or DIM_TYPE_RE.search(flat) or NON_DIM_RE.search(flat)
+            or _cert_bodies(flat)):
+        return False
+    normalized = re.sub(r"0\s*-\s*10\s*v", "v", flat.lower())
+    return all(word in _MOVED_WORDS for word in _WORD_RE.findall(normalized))
+
+
+def strip_moved_text(notes: str | None) -> str | None:
+    """NOTES minus the clauses now carried by columns I, M and N."""
+    if not notes:
+        return notes
+    kept = [c for c in _CLAUSE_SPLIT.split(str(notes)) if c.strip() and not _is_moved_clause(c)]
+    out = "\n".join(c.strip(" .") for c in kept).strip()
+    return out or None
+
+
+def extract_new_columns(record: FixtureRecord, pages: list[PageData], parsed_pages) -> None:
+    """Fill columns I, M and N, most trustworthy source first: a printed label,
+    then the lamping text, then anything on the page. Then rule 3."""
+    if not pages:
+        return
+
+    def labelled(key):
+        return [(label, value, page) for page, parsed in parsed_pages
+                for label, value in _values_for(parsed, key)]
+
+    # ---- I: DIMMABLE OR NON DIMMING
+    if not record.fields["dimmable"].value:
+        for label, value, page in labelled("dimmable"):
+            normalized = normalize_dimmable(value)
+            if normalized:
+                record.set_field("dimmable", normalized, raw=value, status=Status.CONFIRMED,
+                                 confidence=0.88,
+                                 evidence=[_evidence("dimmable", value, page, label, 0.88)],
+                                 overwrite=True)
+                break
+    if not record.fields["dimmable"].value:
+        # Decorative schedules bury it in the lamping line:
+        # "Lamping: Integrated LED, 2700K, Dimmable".
+        lamping = record.fields["lamping"].value
+        normalized = normalize_dimmable(lamping)
+        if normalized:
+            record.set_field("dimmable", normalized, raw=str(lamping), status=Status.CONFIRMED,
+                             confidence=0.80,
+                             evidence=[_evidence("dimmable", str(lamping), pages[0],
+                                                 "dimming stated inside lamping", 0.80)],
+                             overwrite=True)
+    if not record.fields["dimmable"].value:
+        for page in pages:
+            normalized = normalize_dimmable(page.text, page_wide=True)
+            if normalized:
+                record.set_field("dimmable", normalized, raw=normalized, status=Status.CONFIRMED,
+                                 confidence=0.70,
+                                 evidence=[_evidence("dimmable", normalized, page,
+                                                     "dimming stated on page", 0.70)],
+                                 overwrite=True)
+                break
+
+    # ---- M and N: the two certification columns
+    page_text = _flat(" ".join(page.text or "" for page in pages))
+    for key, canadian in (("ul_etl", False), ("cul_cetl", True)):
+        if record.fields[key].value:
+            continue
+        found = False
+        for label, value, page in labelled(key):
+            normalized = normalize_listing(value, canadian=canadian)
+            if normalized:
+                record.set_field(key, normalized, raw=value, status=Status.CONFIRMED,
+                                 confidence=0.88,
+                                 evidence=[_evidence(key, value, page, label, 0.88)],
+                                 overwrite=True)
+                found = True
+                break
+        if found:
+            continue
+        # Cut sheets split the body and the location across two labels we do
+        # not know ("Safety Listing cULus" ... "Location Rating Damp"), so the
+        # whole page is the unit here.
+        normalized = normalize_listing(page_text, canadian=canadian)
+        if normalized:
+            record.set_field(key, normalized, raw=normalized, status=Status.CONFIRMED,
+                             confidence=0.72,
+                             evidence=[_evidence(key, normalized, pages[0],
+                                                 "certification stated on page", 0.72)],
+                             overwrite=True)
+
+    # ---- rule 3: the text now lives in a column, so take it out of NOTES
+    if any(record.fields[k].value for k in ("dimmable", "ul_etl", "cul_cetl")):
+        notes = record.fields["notes"]
+        trimmed = strip_moved_text(notes.value)
+        if trimmed != notes.value:
+            notes.value = trimmed
+            notes.raw = trimmed
+            if trimmed is None:
+                notes.status = Status.ABSENT
+                notes.confidence = 0.0

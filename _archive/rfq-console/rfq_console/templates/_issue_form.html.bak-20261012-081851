@@ -1,0 +1,77 @@
+{#- The report form. Works with no JavaScript; the voice note is the one part
+    that needs it, and it stays hidden when the browser cannot record. -#}
+<form class="issue-form" method="post" action="{{ root }}/console/issues/new" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+
+  {% if form_run_id %}
+  <input type="hidden" name="run_id" value="{{ form_run_id }}">
+  {% else %}
+  <div class="field">
+    <label class="field-label" for="if-run">Which email?</label>
+    <p class="field-help">Leave it on the first option if this is not about one particular email.</p>
+    <select id="if-run" name="run_id">
+      <option value="">Not about one email</option>
+      {% for r in runs_recent or [] %}
+      <option value="{{ r.id }}">{{ r.project or '(no project name)' }} &mdash; {{ (r.received_at or '')[:10] }} &mdash; {{ (r.subject or '')[:60] }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% endif %}
+
+  <div class="field">
+    <span class="field-label">Which part got it wrong?</span>
+    <div class="chips">
+      {% for key, pair in COMPONENTS.items() %}
+      <label class="chip">
+        <input type="radio" name="component" value="{{ key }}" required>
+        <span class="chip-face">
+          <strong>{{ pair[0] }}</strong>
+          <span class="chip-sub">{{ pair[1] }}</span>
+        </span>
+      </label>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="field">
+    <span class="field-label">How bad is it?</span>
+    <div class="chips chips-row">
+      {% for key, text in SEVERITIES.items() %}
+      <label class="chip chip-sm">
+        <input type="radio" name="severity" value="{{ key }}" {% if key == 'normal' %}checked{% endif %}>
+        <span class="chip-face">{{ text }}</span>
+      </label>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="field">
+    <label class="field-label" for="if-body">What went wrong?</label>
+    <p class="field-help">What you expected, and what you actually got. Plain words are fine &mdash; no need to know how the pipeline works.</p>
+    <textarea id="if-body" name="body" rows="5"
+      placeholder="Example: three item folders have the PDF but no product photo &mdash; GR-501, GR-502 and LT-03. The photo is on page 2 of the spec sheet in all three."></textarea>
+  </div>
+
+  <div class="field">
+    <label class="field-label" for="if-shots">Show it</label>
+    <p class="field-help">Screenshots of the wrong output, or any file. Up to 10, 25&nbsp;MB each.</p>
+    <input id="if-shots" type="file" name="shots" multiple
+           accept="image/*,application/pdf,.csv,.xlsx,.xls,.txt">
+  </div>
+
+  <div class="field voice-field" data-voice hidden>
+    <span class="field-label">Or just say it</span>
+    <p class="field-help">Record a voice note instead of typing. It gets attached to this report.</p>
+    <div class="voice-row">
+      <button type="button" class="btn" data-voice-rec>Start recording</button>
+      <span class="voice-state muted small" data-voice-state>not recording</span>
+      <button type="button" class="btn btn-sm" data-voice-clear hidden>Discard</button>
+    </div>
+    <audio class="voice-play" data-voice-play controls hidden></audio>
+  </div>
+
+  <div class="form-foot">
+    <button class="btn btn-primary" type="submit">File this report</button>
+    <span class="muted small">Filing a report changes nothing in the pipeline. It records what to look at.</span>
+  </div>
+</form>

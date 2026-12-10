@@ -1,0 +1,342 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloom RFQ Console</title>
+<link rel="icon" href="{{ root }}/static/favicon.svg" type="image/svg+xml">
+<style>
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;
+ src:url("{{ root }}/static/fonts/inter-latin-wght-normal.woff2") format("woff2")}
+/* One light palette, on purpose. Fixed left rail + scrolling work area; the
+   list, the review queue, the redact tool and a run's detail are all views of
+   the same page. No script: the console's CSP blocks inline JS, so every
+   control here is a link or a form. */
+:root{
+ --paper:#fff; --chrome:#fafbfb; --ink:#1f2a29; --ink-2:#55635f; --ink-3:#7d8c89;
+ --line:#eaeeed; --line-2:#f2f5f4;
+ --accent:#2c8279; --accent-soft:#e8f3f1;
+ --ok:#1f8554; --ok-soft:#eaf6ef; --look:#946505; --look-soft:#fdf4e4;
+ --stop:#c0392f; --stop-soft:#fdeeec; --idle:#a9b4b2;
+ --f:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+ --r:8px; --rail:232px; color-scheme:light}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--chrome);color:var(--ink);font-family:var(--f);
+ font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+
+.app{display:grid;grid-template-columns:var(--rail) 1fr;min-height:100%}
+.rail{background:var(--paper);border-right:1px solid var(--line);display:flex;
+ flex-direction:column;gap:4px;padding:20px 12px 16px max(16px,env(safe-area-inset-left,0));
+ position:sticky;top:0;height:100vh}
+.brand{display:flex;flex-direction:column;padding:0 8px 18px}
+.brand b{font-size:16px;font-weight:700;letter-spacing:-.02em}
+.brand span{font-size:11px;color:var(--ink-3);letter-spacing:.06em;text-transform:uppercase;font-weight:500}
+.navlab{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3);
+ font-weight:600;padding:8px 8px 6px}
+.nav{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r);
+ color:var(--ink-2);font-weight:500}
+.nav:hover{background:var(--chrome);color:var(--ink)}
+.nav[aria-current="page"]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.nav svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;
+ stroke-linecap:round;stroke-linejoin:round}
+.nav i{margin-left:auto;font-style:normal;font-size:12px;font-weight:600;color:var(--ink-3);
+ font-variant-numeric:tabular-nums}
+.nav[aria-current="page"] i{color:var(--accent)}
+.nav i.hot{background:var(--look);color:#fff;border-radius:99px;padding:1px 7px;font-size:11px}
+.railfoot{margin-top:auto;padding:12px 10px 0;border-top:1px solid var(--line-2);
+ font-size:11.5px;color:var(--ink-3)}
+
+.work{min-width:0;display:flex;flex-direction:column}
+.top{background:var(--paper);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;
+ padding:18px max(20px,env(safe-area-inset-right,0)) 0 max(20px,env(safe-area-inset-left,0))}
+.toprow{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap}
+h1{margin:0;font-size:19px;font-weight:650;letter-spacing:-.02em}
+.sub{margin:3px 0 0;font-size:12.5px;color:var(--ink-3)}
+form.search{margin-left:auto;position:relative;display:flex}
+form.search input{width:220px;max-width:100%;border:1px solid var(--line);background:var(--chrome);
+ border-radius:var(--r);padding:7px 10px 7px 30px;font:inherit;font-size:13px;color:var(--ink)}
+form.search svg{position:absolute;left:9px;top:50%;transform:translateY(-50%);width:14px;
+ height:14px;stroke:var(--ink-3);fill:none;stroke-width:1.8}
+.tabs{display:flex;gap:2px;margin-top:14px;overflow-x:auto}
+.tab{padding:8px 11px 11px;font-size:13px;font-weight:500;color:var(--ink-3);
+ border-bottom:2px solid transparent;white-space:nowrap}
+.tab:hover{color:var(--ink)}
+.tab[aria-current="page"]{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.tab b{font-variant-numeric:tabular-nums;font-weight:inherit;color:var(--ink-3);margin-left:5px;font-size:12px}
+.tab[aria-current="page"] b{color:var(--accent)}
+.pane{flex:1;padding:18px max(20px,env(safe-area-inset-right,0)) 40px max(20px,env(safe-area-inset-left,0))}
+
+.flash{border-radius:10px;padding:11px 14px;margin-bottom:16px;font-size:13px;font-weight:500}
+.flash.ok{background:var(--ok-soft);color:var(--ok)}
+.flash.bad{background:var(--stop-soft);color:var(--stop)}
+
+.list{background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.daysep{padding:9px 16px;background:var(--chrome);border-bottom:1px solid var(--line);
+ font-size:11px;font-weight:650;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3)}
+.row{display:grid;grid-template-columns:9px minmax(0,1.35fr) minmax(0,1.5fr) 74px 58px 20px;
+ gap:14px;align-items:center;padding:13px 16px;border-bottom:1px solid var(--line-2)}
+.row:last-child{border-bottom:0}
+.row:hover{background:var(--chrome)}
+.dot{width:7px;height:7px;border-radius:99px;background:var(--idle)}
+.dot.done{background:var(--ok)}.dot.look{background:var(--look)}.dot.stopped{background:var(--stop)}
+.pname{min-width:0;font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pwhy{min-width:0;font-size:12.5px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pitems{font-size:12.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;text-align:right}
+.ptime{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums;text-align:right}
+.chev{stroke:var(--ink-3);fill:none;stroke-width:1.8;width:14px;height:14px}
+.tag{display:inline-flex;align-items:center;font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px}
+.tag.look{background:var(--look-soft);color:var(--look)}
+.tag.stopped{background:var(--stop-soft);color:var(--stop)}
+.tag.done{background:var(--ok-soft);color:var(--ok)}
+.empty{padding:44px 20px;text-align:center;color:var(--ink-3);font-size:13px}
+.empty b{display:block;color:var(--ink);font-size:14px;margin-bottom:4px;font-weight:600}
+
+.back{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-2);
+ font-weight:500;margin-bottom:14px}
+.back:hover{color:var(--accent)}
+.back svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.9}
+.dhead{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:4px}
+.dhead h2{margin:0;font-size:22px;font-weight:650;letter-spacing:-.025em}
+.dmeta{display:flex;gap:18px;flex-wrap:wrap;font-size:12.5px;color:var(--ink-3);margin-bottom:18px}
+.dmeta span b{color:var(--ink-2);font-weight:600}
+.alert{display:flex;gap:11px;background:var(--stop-soft);border:1px solid #f4cdc8;
+ border-radius:10px;padding:13px 15px;margin-bottom:18px}
+.alert.look{background:var(--look-soft);border-color:#eedcb4}
+.alert svg{width:17px;height:17px;flex:none;margin-top:1px;stroke:var(--stop);fill:none;stroke-width:1.9}
+.alert.look svg{stroke:var(--look)}
+.alert h4{margin:0 0 3px;font-size:13.5px;font-weight:650}
+.alert p{margin:0;font-size:12.5px;color:var(--ink-2)}
+.cta{margin-top:9px;display:inline-block;background:var(--accent);color:#fff;font-size:12.5px;
+ font-weight:600;padding:6px 13px;border-radius:7px}
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px;align-items:start}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:12px;min-width:0}
+.card+.card{margin-top:16px}
+.card h3{margin:0;padding:13px 16px;font-size:12px;font-weight:650;letter-spacing:.07em;
+ text-transform:uppercase;color:var(--ink-3);border-bottom:1px solid var(--line-2)}
+.steps{padding:6px 0}
+.step{display:grid;grid-template-columns:20px minmax(0,auto) minmax(0,1fr);gap:11px;
+ align-items:center;padding:8px 16px}
+.mk{width:15px;height:15px;border-radius:99px;display:grid;place-items:center;justify-self:center}
+.mk svg{width:9px;height:9px;stroke-width:2.6;fill:none}
+.mk.ok{background:var(--ok-soft)}.mk.ok svg{stroke:var(--ok)}
+.mk.failed{background:var(--stop-soft)}.mk.failed svg{stroke:var(--stop)}
+.mk.none{background:var(--line-2)}
+.mk.none em{width:4px;height:4px;border-radius:99px;background:var(--idle);display:block}
+.step .nm{font-size:13px;font-weight:550;white-space:nowrap}
+.step.none .nm{color:var(--ink-3);font-weight:450}
+.step .sm{font-size:12.5px;color:var(--ink-2);min-width:0;overflow-wrap:anywhere}
+.step.failed .sm{color:var(--stop);font-weight:550}
+.og{padding:9px 16px;border-bottom:1px solid var(--line-2)}
+.og:last-child{border-bottom:0}
+.og .k{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:7px;margin-bottom:3px}
+.og .k em{font-style:normal;font-size:11px;font-weight:600;color:var(--ok);background:var(--ok-soft);
+ padding:1px 6px;border-radius:4px}
+.og .p{font-size:11.5px;color:var(--ink-3);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+ overflow-wrap:anywhere;line-height:1.45}
+.folder{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line-2);
+ font-size:12.5px;font-weight:600;color:var(--accent)}
+.folder svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8}
+.kv div{display:flex;justify-content:space-between;gap:12px;padding:7px 16px;font-size:12.5px}
+.kv{padding:4px 0 10px}
+.kv div span:first-child{color:var(--ink-2)}
+.kv div span:last-child{font-variant-numeric:tabular-nums;font-weight:600}
+
+.drop{background:var(--paper);border:1.5px dashed var(--line);border-radius:12px;padding:36px 24px;text-align:center}
+.drop svg{width:30px;height:30px;stroke:var(--ink-3);fill:none;stroke-width:1.5;margin-bottom:10px}
+.drop h3{margin:0 0 5px;font-size:15px;font-weight:600}
+.drop p{margin:0 0 16px;font-size:12.5px;color:var(--ink-3)}
+.drop input[type=file]{display:block;margin:0 auto 12px;font-size:13px;max-width:100%}
+.btn{display:inline-block;background:var(--accent);color:#fff;font-size:13px;font-weight:600;
+ padding:8px 16px;border-radius:8px;border:0;cursor:pointer}
+.hist{margin-top:18px}
+.hist h3{margin:0 0 9px;font-size:11px;font-weight:650;letter-spacing:.08em;
+ text-transform:uppercase;color:var(--ink-3)}
+.dl{font-size:12px;font-weight:600;color:var(--accent)}
+/* the redact history holds a filename, a wider timestamp and a Download link,
+   so it gets its own widths instead of the RFQ grid's chevron-sized last column */
+.list.jobs .row{grid-template-columns:9px minmax(0,1.4fr) minmax(0,1fr) 74px 132px 78px}
+.list.jobs .ptime{white-space:nowrap}
+.list.jobs .dl{text-align:right}
+
+@media (max-width:860px){.cols{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:720px){
+ :root{--rail:0px}
+ .app{grid-template-columns:minmax(0,1fr)}
+ .rail{position:fixed;inset:auto 0 0;height:auto;flex-direction:row;z-index:20;border-right:0;
+  border-top:1px solid var(--line);padding:7px 7px max(7px,env(safe-area-inset-bottom,0))}
+ .brand,.navlab,.railfoot{display:none}
+ .nav{flex-direction:column;gap:3px;font-size:10.5px;padding:5px 4px;flex:1;justify-content:center;text-align:center}
+ .nav i{margin:0}
+ .pane{padding-bottom:84px}
+ .row{grid-template-columns:9px minmax(0,1fr) 56px 16px;gap:11px}
+ .list.jobs .row{grid-template-columns:9px minmax(0,1fr) 78px;gap:11px}
+ .list.jobs .ptime{display:none}
+ .pwhy,.pitems{display:none}
+ form.search input{width:148px}
+}
+</style>
+</head><body>
+<div class="app">
+
+<aside class="rail">
+  <div class="brand"><b>Bloom</b><span>RFQ Console</span></div>
+  <div class="navlab">Workspace</div>
+  <a class="nav" href="{{ base }}?nav=rfqs" {% if view in ('rfqs','detail') %}aria-current="page"{% endif %}>
+    <svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>
+    RFQs <i>{{ n_rfqs }}</i></a>
+  <a class="nav" href="{{ base }}?nav=review" {% if view == 'review' %}aria-current="page"{% endif %}>
+    <svg viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17h.01"/></svg>
+    Needs review {% if n_review %}<i class="hot">{{ n_review }}</i>{% else %}<i>0</i>{% endif %}</a>
+  <a class="nav" href="{{ base }}?nav=redact" {% if view == 'redact' %}aria-current="page"{% endif %}>
+    <svg viewBox="0 0 24 24"><path d="M6 4h12v16H6z"/><path d="M9 10h6M9 14h6"/></svg>
+    Redact a file</a>
+  <a class="nav" href="{{ base }}/chat">
+    <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>Ask</a>
+  <div class="railfoot">History kept {{ retention }} days.</div>
+</aside>
+
+<div class="work">
+  <div class="top">
+    <div class="toprow">
+      <div>
+        <h1>{{ title }}</h1>
+        {% if subtitle %}<p class="sub">{{ subtitle }}</p>{% endif %}
+      </div>
+      {% if view != 'detail' %}
+      <form class="search" method="get" action="{{ base }}">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg>
+        <input type="search" name="q" value="{{ q }}" placeholder="Search project" autocomplete="off">
+        <input type="hidden" name="nav" value="rfqs">
+      </form>
+      {% endif %}
+    </div>
+    {% if view == 'rfqs' %}
+    <div class="tabs">
+      {% for key, label, count in spans %}
+      <a class="tab" href="{{ base }}?nav=rfqs&amp;span={{ key }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"
+         {% if key == span %}aria-current="page"{% endif %}>{{ label }}<b>{{ count }}</b></a>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="pane">
+    {% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}
+    {% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
+
+{% if view == 'detail' %}
+    <a class="back" href="{{ base }}?nav=rfqs"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>All RFQs</a>
+    <div class="dhead"><h2>{{ r.project }}</h2>
+      {% if r.outcome in ('look','stopped') %}<span class="tag {{ r.outcome }}" style="margin-top:7px">{{ r.outcome_label }}</span>{% endif %}
+    </div>
+    <div class="dmeta">
+      <span>From <b>{{ r.sender or "&mdash;" }}</b></span>
+      <span>Received <b>{{ r.when }}</b></span>
+      <span>Fixtures <b>{{ r.fixtures }}</b></span>
+    </div>
+
+    {% if r.outcome == 'stopped' %}
+    <div class="alert">
+      <svg viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17h.01"/></svg>
+      <div><h4>Stopped before anything went to the factory</h4>
+      <p>{{ r.why }}</p>
+      {% if r.reviewable %}<a class="cta" href="{{ base }}/{{ r.id }}/review">Open the redaction review</a>{% endif %}</div>
+    </div>
+    {% elif r.outcome == 'look' %}
+    <div class="alert look">
+      <svg viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17h.01"/></svg>
+      <div><h4>A client name may still be readable</h4>
+      <p>{{ r.why }}</p>
+      {% if r.reviewable %}<a class="cta" href="{{ base }}/{{ r.id }}/review">Open the redaction review</a>{% endif %}</div>
+    </div>
+    {% endif %}
+
+    <div class="cols">
+      <div class="card"><h3>What happened</h3><div class="steps">
+        {% for s in r.steps %}
+        <div class="step {{ s.state }}">
+          <span class="mk {{ s.state }}">
+            {%- if s.state == 'ok' -%}<svg viewBox="0 0 24 24"><path d="M4 13l5 5L20 6"/></svg>
+            {%- elif s.state == 'failed' -%}<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            {%- else -%}<em></em>{%- endif -%}
+          </span>
+          <span class="nm">{{ s.label }}</span>
+          <span class="sm">{{ s.summary }}</span>
+        </div>
+        {% endfor %}
+      </div></div>
+      <div>
+        <div class="card"><h3>What went to Dropbox</h3>
+          {% if r.out %}
+          {% for g in r.out %}
+          <div class="og"><div class="k">{{ g.label }} <em>{{ g.names|length }}</em></div>
+            <div class="p">{% for n in g.names %}{{ n }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div></div>
+          {% endfor %}
+          {% if r.dropbox %}<a class="folder" href="{{ r.dropbox }}" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>Open the project folder in Dropbox</a>{% endif %}
+          {% else %}<div class="empty">Nothing was delivered.</div>{% endif %}
+        </div>
+        {% if r.incoming %}
+        <div class="card"><h3>What came in</h3><div class="kv">
+          {% for k, n in r.incoming %}<div><span>{{ k }}</span><span>{{ n }}</span></div>{% endfor %}
+        </div></div>
+        {% endif %}
+      </div>
+    </div>
+
+{% elif view == 'redact' %}
+    <form class="drop" method="post" action="{{ base }}/tools/upload" enctype="multipart/form-data">
+      <svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
+      <h3>Redact a file by hand</h3>
+      <p>Upload a PDF, drag boxes over anything that should not leave the building,
+         download the clean copy.<br>No automatic detection &mdash; only what you draw. Up to {{ maxmb }} MB.</p>
+      <input type="file" name="f" accept="application/pdf" required>
+      <button class="btn" type="submit">Upload and open the editor</button>
+    </form>
+    <div class="hist">
+      <h3>Files redacted here</h3>
+      {% if jobs %}
+      <div class="list jobs">
+        {% for j in jobs %}
+        <div class="row">
+          <span class="dot {{ 'done' if j.applied else '' }}"></span>
+          <a class="pname" href="{{ base }}/tools/{{ j.id }}">{{ j.name }}</a>
+          <span class="pwhy">{% if j.applied %}{{ j.boxes }} box{{ '' if j.boxes == 1 else 'es' }} applied{% else %}not applied yet{% endif %}</span>
+          <span class="pitems">{{ j.pages }} page{{ '' if j.pages == 1 else 's' }}</span>
+          <span class="ptime">{{ j.when }}</span>
+          {% if j.applied %}<a class="dl" href="{{ base }}/tools/{{ j.id }}/download">Download</a>
+          {% else %}<svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="list"><div class="empty"><b>Nothing yet</b>Files you redact here will be listed, and stay downloadable.</div></div>
+      {% endif %}
+    </div>
+
+{% else %}
+    {% if rows %}
+    <div class="list">
+      {% for g in rows %}
+      <div class="daysep">{{ g.day }}</div>
+      {% for x in g.runs %}
+      <a class="row" href="{{ base }}/{{ x.id }}">
+        <span class="dot {{ x.outcome }}"></span>
+        <span class="pname">{{ x.project }}</span>
+        <span class="pwhy">{% if x.outcome in ('look','stopped') %}<span class="tag {{ x.outcome }}">{{ x.outcome_label }}</span>{% else %}{{ x.line }}{% endif %}</span>
+        <span class="pitems">{% if x.fixtures %}{{ x.fixtures }} item{{ '' if x.fixtures == 1 else 's' }}{% else %}&mdash;{% endif %}</span>
+        <span class="ptime">{{ x.time }}</span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+      </a>
+      {% endfor %}
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="list"><div class="empty"><b>Nothing here</b>{{ empty_note }}</div></div>
+    {% endif %}
+{% endif %}
+  </div>
+</div>
+</div>
+</body></html>

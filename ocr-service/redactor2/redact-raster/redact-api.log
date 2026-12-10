@@ -1,0 +1,338 @@
+INFO:     Started server process [5317]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8084 (Press CTRL+C to quit)
+INFO:     127.0.0.1:47068 - "GET /health HTTP/1.1" 200 OK
+INFO:     172.18.0.3:51698 - "GET /health HTTP/1.1" 200 OK
+Learned sensitive identities:
+  project_name: (none)
+  design_firm: DLR GROUP
+  manufacturer_brand: Boyd Lighting, CARPYEN, EUREKA LIGHTING, Eureka Lighting, HENNEPIN MADE, HERMAN MILLER, Hi-Lite, LUMENS, NUURA, Rypen, SONNEMAN, SOUDA
+  rep_name: (none)
+  address: Vis DE, es de, glow of, in three sizes and made-to-order by hand in, sso me
+  repeated_identity: &DLRGROUP, AC AUBURN PUBLIC SPACE
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 1/30 -> REVIEW, 10 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 2/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 3/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 4/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 5/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 6/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 7/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 8/30 -> REVIEW, 18 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 9/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 10/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 11/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 12/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 13/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 14/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 15/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 16/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 17/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 18/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 19/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 20/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 21/30 -> REVIEW, 10 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 22/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 23/30 -> REVIEW, 12 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 24/30 -> REVIEW, 11 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 25/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 26/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 27/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 28/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 29/30 -> REVIEW, 5 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 30/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: final PDF 4.64 MB (scale=1.00, JPEG quality=82)
+INFO:     172.18.0.3:41242 - "POST /v1/redact HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [5317]
+INFO:     Started server process [5924]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8084 (Press CTRL+C to quit)
+INFO:     127.0.0.1:49088 - "GET /health HTTP/1.1" 200 OK
+Learned sensitive identities:
+  project_name: (none)
+  design_firm: DLR GROUP
+  manufacturer_brand: Boyd Lighting, CARPYEN, EUREKA LIGHTING, Eureka Lighting, HENNEPIN MADE, HERMAN MILLER, Hi-Lite, LUMENS, NUURA, Rypen, SONNEMAN, SOUDA
+  rep_name: (none)
+  address: Vis DE, es de, glow of, in three sizes and made-to-order by hand in, sso me
+  repeated_identity: &DLRGROUP, AC AUBURN PUBLIC SPACE
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 1/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 2/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 3/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 4/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 5/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 6/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 7/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 8/30 -> REVIEW, 18 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 9/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 10/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 11/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 12/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 13/30 -> REVIEW, 12 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 14/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 15/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 16/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 17/30 -> REVIEW, 5 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 18/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 19/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 20/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 21/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 22/30 -> REVIEW, 10 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 23/30 -> REVIEW, 12 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 24/30 -> REVIEW, 11 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 25/30 -> REVIEW, 10 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 26/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 27/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 28/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 29/30 -> REVIEW, 5 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 30/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: final PDF 4.65 MB (scale=1.00, JPEG quality=82)
+INFO:     172.18.0.3:54172 - "POST /v1/redact HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [5924]
+INFO:     Started server process [6540]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8084 (Press CTRL+C to quit)
+Learned sensitive identities:
+  project_name: (none)
+  design_firm: DRAWINGS FOR DETAILED DIMENSIONS, OF ANY SUBSTITUTIONS AND/OR CHANGES TO
+  manufacturer_brand: (none)
+  rep_name: (none)
+  address: CHANGES MUST BE APPROVED BY, FLUSHMOUNT. REFER TO, FOR REVIEW AND WRITTEN APPROVAL BY, LINE OF, LINEN MATERIAL TO, LOS ANGELES, CA, MATERIALS REQUIRED FOR PROPER INSTALLATION OF, PLEASE QUOTE IN VE- CHINA VERSON OF, Please review complete warranty information at, RAZ RID RY, REFER TO, Refer to, TAPE TRIM LINING PERIMETER OF SHADE. REFER TO, TAPERED LINEN SHADE AND DIFFUSER. REFER TO, YARDAGES AND SQUARE FOOTAGE REFERENCED BY, cee ee, ee ee
+  repeated_identity: (none)
+s.pdf: page 1/28 -> REVIEW, 2 redactions
+s.pdf: page 2/28 -> REVIEW, 4 redactions
+s.pdf: page 3/28 -> REVIEW, 1 redactions
+s.pdf: page 4/28 -> REVIEW, 2 redactions
+s.pdf: page 5/28 -> REVIEW, 4 redactions
+s.pdf: page 6/28 -> REVIEW, 1 redactions
+s.pdf: page 7/28 -> REVIEW, 4 redactions
+s.pdf: page 8/28 -> REVIEW, 4 redactions
+s.pdf: page 9/28 -> REVIEW, 0 redactions
+s.pdf: page 10/28 -> REVIEW, 4 redactions
+s.pdf: page 11/28 -> REVIEW, 4 redactions
+s.pdf: page 12/28 -> REVIEW, 5 redactions
+s.pdf: page 13/28 -> REVIEW, 6 redactions
+s.pdf: page 14/28 -> REVIEW, 1 redactions
+s.pdf: page 15/28 -> REVIEW, 4 redactions
+s.pdf: page 16/28 -> REVIEW, 1 redactions
+s.pdf: page 17/28 -> REVIEW, 0 redactions
+s.pdf: page 18/28 -> REVIEW, 2 redactions
+s.pdf: page 19/28 -> REVIEW, 3 redactions
+s.pdf: page 20/28 -> REVIEW, 0 redactions
+s.pdf: page 21/28 -> REVIEW, 4 redactions
+s.pdf: page 22/28 -> REVIEW, 2 redactions
+s.pdf: page 23/28 -> REVIEW, 1 redactions
+s.pdf: page 24/28 -> REVIEW, 4 redactions
+s.pdf: page 25/28 -> REVIEW, 4 redactions
+s.pdf: page 26/28 -> REVIEW, 4 redactions
+s.pdf: page 27/28 -> REVIEW, 1 redactions
+s.pdf: page 28/28 -> REVIEW, 4 redactions
+s.pdf: final PDF 6.53 MB (scale=1.00, JPEG quality=72)
+INFO:     127.0.0.1:39182 - "POST /v1/redact HTTP/1.1" 200 OK
+Learned sensitive identities:
+  project_name: (none)
+  design_firm: DLR GROUP
+  manufacturer_brand: Boyd Lighting, CARPYEN, EUREKA LIGHTING, Eureka Lighting, HENNEPIN MADE, HERMAN MILLER, Hi-Lite, LUMENS, NUURA, Rypen, SONNEMAN, SOUDA
+  rep_name: (none)
+  address: Vis DE, es de, glow of, in three sizes and made-to-order by hand in, sso me
+  repeated_identity: &DLRGROUP, AC AUBURN PUBLIC SPACE
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 1/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 2/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 3/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 4/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 5/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 6/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 7/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 8/30 -> REVIEW, 16 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 9/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 10/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 11/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 12/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 13/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 14/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 15/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 16/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 17/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 18/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 19/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 20/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 21/30 -> REVIEW, 10 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 22/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 23/30 -> REVIEW, 12 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 24/30 -> REVIEW, 11 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 25/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 26/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 27/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 28/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 29/30 -> REVIEW, 5 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 30/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: final PDF 4.66 MB (scale=1.00, JPEG quality=82)
+INFO:     172.18.0.3:48828 - "POST /v1/redact HTTP/1.1" 200 OK
+Learned sensitive identities:
+  project_name: (none)
+  design_firm: DLR GROUP
+  manufacturer_brand: Boyd Lighting, CARPYEN, EUREKA LIGHTING, Eureka Lighting, HENNEPIN MADE, HERMAN MILLER, Hi-Lite, LUMENS, NUURA, Rypen, SONNEMAN, SOUDA
+  rep_name: (none)
+  address: Vis DE, es de, glow of, in three sizes and made-to-order by hand in, sso me
+  repeated_identity: &DLRGROUP, AC AUBURN PUBLIC SPACE
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 1/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 2/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 3/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 4/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 5/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 6/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 7/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 8/30 -> REVIEW, 18 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 9/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 10/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 11/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 12/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 13/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 14/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 15/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 16/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 17/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 18/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 19/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 20/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 21/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 22/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 23/30 -> REVIEW, 12 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 24/30 -> REVIEW, 11 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 25/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 26/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 27/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 28/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 29/30 -> REVIEW, 5 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 30/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: final PDF 4.66 MB (scale=1.00, JPEG quality=82)
+INFO:     172.18.0.3:46760 - "POST /v1/redact HTTP/1.1" 200 OK
+Learned sensitive identities:
+  project_name: (none)
+  design_firm: DLR GROUP
+  manufacturer_brand: Boyd Lighting, CARPYEN, EUREKA LIGHTING, Eureka Lighting, HENNEPIN MADE, HERMAN MILLER, Hi-Lite, LUMENS, NUURA, Rypen, SONNEMAN, SOUDA
+  rep_name: (none)
+  address: Vis DE, es de, glow of, in three sizes and made-to-order by hand in, sso me
+  repeated_identity: &DLRGROUP, AC AUBURN PUBLIC SPACE
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 1/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 2/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 3/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 4/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 5/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 6/30 -> REVIEW, 10 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 7/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 8/30 -> REVIEW, 16 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 9/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 10/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 11/30 -> REVIEW, 8 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 12/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 13/30 -> REVIEW, 13 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 14/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 15/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 16/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 17/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 18/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 19/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 20/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 21/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 22/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 23/30 -> REVIEW, 12 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 24/30 -> REVIEW, 11 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 25/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 26/30 -> REVIEW, 7 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 27/30 -> REVIEW, 9 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 28/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 29/30 -> REVIEW, 4 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: page 30/30 -> REVIEW, 6 redactions
+AC Auburn Lighting_240524_ Spec_Rev 3.pdf: final PDF 4.64 MB (scale=1.00, JPEG quality=82)
+INFO:     172.18.0.3:57450 - "POST /v1/redact HTTP/1.1" 200 OK
+Learned sensitive identities:
+  project_name: AMERISTAR HOTEL & CASINO — ST. CHARLES, MO
+  design_firm: ATTACHED, drawings, image for details
+  manufacturer_brand: (none)
+  rep_name: Taylor Lawrence, Tyson Stone
+  address: 15 Koch Road, Corte, 5915 South Edmond Street, Suite 1, 5915 South Edmond Street, Suite 102, BULB. BULB TO BE, Dark bronze metal to, HARDWIRED TO JBOX. TO, Las Vegas, NV 89118, Purchaser to, RENDERING FOR DESIGN INTENT ONLY- REFER TO, ag ae, and quantity. The interior of fixture to be, bronze metal to, contrasting metal candlesticks Manufacturer is, decorative filament bulbs housed by, gas, NV 89118, housing for a single bulb. Glass shade is, metal rods standoffs. Rods to connect to, prior to, resistance to, shade. Must be heavy gauge metal to, single cylindrical bulb. Metal shade is, team prior to, type and quantity. The interior of fixture to be
+  repeated_identity: - Fixture shall be UL listed, approved & labeled., - MFR. to submit all finish samples and shop drawings for, ATTACHED DRAWINGS FOR ADDITIONAL INFORMATION, DEZMOTIF, FF&E ITEMS SPECIFICATIONS, PROJECT NAME: AMERISTAR HOTEL & CASINO — ST. CHARLES, MO, RENDERING FOR DESIGN INTENT ONLY- REFER TO, STUDIOS, info@dezmotif.com, review and approval prior to fabrication and shipment., www.dezmotif.com
+AMERISTAR Lighting Bid Package.pdf: page 1/13 -> REVIEW, 49 redactions
+AMERISTAR Lighting Bid Package.pdf: page 2/13 -> REVIEW, 23 redactions
+AMERISTAR Lighting Bid Package.pdf: page 3/13 -> REVIEW, 54 redactions
+AMERISTAR Lighting Bid Package.pdf: page 4/13 -> REVIEW, 22 redactions
+AMERISTAR Lighting Bid Package.pdf: page 5/13 -> REVIEW, 23 redactions
+AMERISTAR Lighting Bid Package.pdf: page 6/13 -> REVIEW, 50 redactions
+AMERISTAR Lighting Bid Package.pdf: page 7/13 -> REVIEW, 24 redactions
+AMERISTAR Lighting Bid Package.pdf: page 8/13 -> REVIEW, 50 redactions
+AMERISTAR Lighting Bid Package.pdf: page 9/13 -> REVIEW, 24 redactions
+AMERISTAR Lighting Bid Package.pdf: page 10/13 -> REVIEW, 51 redactions
+AMERISTAR Lighting Bid Package.pdf: page 11/13 -> REVIEW, 22 redactions
+AMERISTAR Lighting Bid Package.pdf: page 12/13 -> REVIEW, 22 redactions
+AMERISTAR Lighting Bid Package.pdf: page 13/13 -> REVIEW, 36 redactions
+AMERISTAR Lighting Bid Package.pdf: final PDF 3.20 MB (scale=1.00, JPEG quality=82)
+INFO:     172.18.0.3:44854 - "POST /v1/redact HTTP/1.1" 200 OK
+Learned sensitive identities:
+  project_name: (none)
+  design_firm: Larose Guyon
+  manufacturer_brand: (none)
+  rep_name: (none)
+  address: 176 CONCORD ST, CHARLESTON, SC, , 29401, 2130 N HOBSON AVE B, 2130 N. HOBSON AVE., 2154 East Commons Avenue, Suite 4600, 7470 BEVERLY BLVD, Address for PO, Centennial, CO 80122, Demilune Shade at Custom Dimensions to, It Ul, LOS ANGELES, CA, Manufacturer Name for PO, NORTH CHARLESTON, SC
+  repeated_identity: twenteth
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 1/21 -> REVIEW, 11 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 2/21 -> REVIEW, 36 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 3/21 -> REVIEW, 10 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 4/21 -> REVIEW, 2 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 5/21 -> REVIEW, 2 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 6/21 -> REVIEW, 2 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 7/21 -> REVIEW, 35 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 8/21 -> REVIEW, 6 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 9/21 -> REVIEW, 2 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 10/21 -> REVIEW, 3 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 11/21 -> REVIEW, 30 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 12/21 -> REVIEW, 8 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 13/21 -> REVIEW, 12 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 14/21 -> REVIEW, 9 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 15/21 -> REVIEW, 0 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 16/21 -> REVIEW, 10 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 17/21 -> REVIEW, 10 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 18/21 -> REVIEW, 10 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 19/21 -> REVIEW, 6 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 20/21 -> REVIEW, 5 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: page 21/21 -> REVIEW, 5 redactions
+COOP L2 LIGHTING RFQ 5.30.24.pdf: final PDF 3.55 MB (scale=1.00, JPEG quality=82)
+INFO:     172.18.0.3:52658 - "POST /v1/redact HTTP/1.1" 200 OK
+Learned sensitive identities:
+  project_name: (none)
+  design_firm: RG RAWINGS FOR ALL DETAILS, RG'S, Rockwell Group, control sample for color and quality, the Rockwell Group
+  manufacturer_brand: By Custom Manufacturer, Custom Fabricator, Eichholtz NYC, Fabricator to Source, To Match RG Control Sample, Hector Finch, REJUVENATION, VISUAL COMFORT
+  rep_name: (none)
+  address: 155 W 18th St, 200 Lexington Avenue, Suite 601, 22008 N. BERWICK DR., 3 W 20TH STREET, 92 Wandsworth Bridge Road, HOUSTON, TX, MUST BE PURCHASED RE-WIRED TO
+  repeated_identity: Lighting Decorative Hardwired & Plugin, Post Oak Corner Store, Project #:, Project:, including attic stock., local fire codes, health inspections and ADA., rockwellgroup
+FFE Lighting Specifications (1).pdf: page 1/22 -> REVIEW, 11 redactions
+FFE Lighting Specifications (1).pdf: page 2/22 -> REVIEW, 19 redactions
+FFE Lighting Specifications (1).pdf: page 3/22 -> REVIEW, 19 redactions
+FFE Lighting Specifications (1).pdf: page 4/22 -> REVIEW, 20 redactions
+FFE Lighting Specifications (1).pdf: page 5/22 -> REVIEW, 44 redactions
+FFE Lighting Specifications (1).pdf: page 6/22 -> REVIEW, 31 redactions
+FFE Lighting Specifications (1).pdf: page 7/22 -> REVIEW, 44 redactions
+FFE Lighting Specifications (1).pdf: page 8/22 -> REVIEW, 22 redactions
+FFE Lighting Specifications (1).pdf: page 9/22 -> REVIEW, 37 redactions
+FFE Lighting Specifications (1).pdf: page 10/22 -> REVIEW, 14 redactions
+FFE Lighting Specifications (1).pdf: page 11/22 -> REVIEW, 15 redactions
+FFE Lighting Specifications (1).pdf: page 12/22 -> REVIEW, 42 redactions
+FFE Lighting Specifications (1).pdf: page 13/22 -> REVIEW, 23 redactions
+FFE Lighting Specifications (1).pdf: page 14/22 -> REVIEW, 19 redactions
+FFE Lighting Specifications (1).pdf: page 15/22 -> REVIEW, 44 redactions
+FFE Lighting Specifications (1).pdf: page 16/22 -> REVIEW, 42 redactions
+FFE Lighting Specifications (1).pdf: page 17/22 -> REVIEW, 20 redactions
+FFE Lighting Specifications (1).pdf: page 18/22 -> REVIEW, 21 redactions
+FFE Lighting Specifications (1).pdf: page 19/22 -> REVIEW, 25 redactions
+FFE Lighting Specifications (1).pdf: page 20/22 -> REVIEW, 44 redactions
+FFE Lighting Specifications (1).pdf: page 21/22 -> REVIEW, 19 redactions
+FFE Lighting Specifications (1).pdf: page 22/22 -> REVIEW, 22 redactions
+FFE Lighting Specifications (1).pdf: final PDF 5.41 MB (scale=1.00, JPEG quality=82)
+INFO:     172.18.0.3:57474 - "POST /v1/redact HTTP/1.1" 200 OK

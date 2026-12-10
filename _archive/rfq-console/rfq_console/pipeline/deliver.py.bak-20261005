@@ -1,0 +1,172 @@
+"""Stage 10 — deliver: build the Dropbox manifest (A2 layout); n8n uploads and confirms each file.
+
+Under DROPBOX_ROOT (default /DEMO):
+<Project>/Design Intent Specs Cut Sheet/<stem> ORIGINAL.pdf      our own copy of each processed spec PDF
+<Project>/Design Intent Specs Cut Sheet/<email subject>.eml
+<Project>/Design Intent Specs Cut Sheet/<CODE>/<CODE>.pdf|.jpg (+ <CODE> DRAWING n.jpg)   item folders, next to Factory/
+<Project>/Design Intent Specs Cut Sheet/Factory/<Project> FACTORY.pdf
+<Project>/Design Intent Specs Cut Sheet/Factory/<Project> Factory Sheet.xlsx
+<Project>/_INTERNAL - do not send/_REDACTION_REVIEW (INTERNAL ONLY).pdf
+<Project>/_INTERNAL - do not send/_REDACTION_REPORT.csv
+<Project>/_INTERNAL - do not send/_EXTRACTION_REVIEW - <stem>.json
+
+Every folder and file name goes through the one Dropbox rule (project_name.dropbox_safe).
+Ignored attachments (forms, schedules, support docs) are not delivered; they stay in the .eml.
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path, PurePosixPath
+
+from ..db import Database
+from .context import RunContext
+from .project_name import dropbox_safe, safe_file_name
+
+DROPBOX_BLOCK = 4 * 1024 * 1024
+
+
+def file_hashes(path: Path) -> tuple[str, str]:
+    """(sha256, Dropbox content_hash) in one streaming pass."""
+    import hashlib
+
+    whole = hashlib.sha256()
+    blocks = []
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(DROPBOX_BLOCK)
+            if not chunk:
+                break
+            whole.update(chunk)
+            blocks.append(hashlib.sha256(chunk).digest())
+    return whole.hexdigest(), hashlib.sha256(b"".join(blocks)).hexdigest()
+
+SUBFOLDER = "Design Intent Specs Cut Sheet"
+INTERNAL = "_INTERNAL - do not send"
+INTERNAL_KINDS = {"redaction_review", "redaction_report", "extraction_review"}
+
+
+def project_folder(ctx: RunContext) -> str:
+    """The run's own project folder under DROPBOX_ROOT.
+
+    Two different emails can carry the same project name (a small follow-up and the big spec package for
+    "Intercontinental Times Square"). They must never share a folder: the second upload would overwrite the
+    first one's FACTORY.pdf and Factory Sheet. The earliest run keeps the plain name; any other run gets
+    "<name> (2)", "(3)"… A rerun of a run keeps the folder it already has."""
+    s = ctx.settings
+    name = (ctx.load_output("decide") or {})["project"]["folder"]
+    for n in range(1, 50):
+        folder = name if n == 1 else f"{name} ({n})"
+        prefix = f"{s.dropbox_root}/{folder}/".lower()
+        owners = {r["run_id"] for r in ctx.db.all(
+            "SELECT DISTINCT run_id FROM deliveries WHERE lower(substr(dropbox_path, 1, ?)) = ?",
+            (len(prefix), prefix))} - {ctx.run_id}
+        if not owners or ctx.run_id < min(owners) and ctx.db.one(
+                "SELECT 1 FROM deliveries WHERE run_id = ? AND lower(substr(dropbox_path, 1, ?)) = ?",
+                (ctx.run_id, len(prefix), prefix)):
+            return folder
+    return f"{name} ({ctx.run_id[-6:]})"
+
+
+def build_entries(ctx: RunContext, project: str | None = None) -> list[dict]:
+    s = ctx.settings
+    decision = ctx.load_output("decide") or {}
+    redact_out = ctx.load_output("redact") or {}
+    extract_out = ctx.load_output("extract") or {}
+    combine_out = ctx.load_output("combine") or {}
+    unpack = ctx.load_output("unpack") or {}
+    project = project or project_folder(ctx)
+    root = f"{s.dropbox_root}/{project}"
+    base = f"{root}/{SUBFOLDER}"
+    entries: list[dict] = []
+
+    def add(kind: str, local: Path, dropbox_path: str) -> None:
+        if local.exists():
+            entries.append({"kind": kind, "local": local, "dropbox_path": dropbox_path})
+
+    # our own copy of every processed (and readable) spec PDF — never the server's
+    for d in redact_out.get("docs", []):
+        if d["source"] == "attachment" and d["readable"]:
+            stem = dropbox_safe(PurePosixPath(d["name"]).stem, "spec")
+            add("original", ctx.run_dir / d["path"], f"{base}/{stem} ORIGINAL.pdf")
+    subject = unpack.get("top", {}).get("subject") or ""
+    add("email", ctx.eml_path, f"{base}/{dropbox_safe(subject, project)}.eml")
+    for it in combine_out.get("item_files", []):
+        for f in it["files"]:
+            folder = it["folder"] if it["folder"].strip().upper() != "FACTORY" else f"{it['folder']} (item)"
+            add(f["kind"], ctx.run_dir / f["local"], f"{base}/{folder}/{safe_file_name(f['name'])}")
+    rfiles = redact_out.get("files") or {}
+    if rfiles.get("factory"):
+        add("factory_pdf", ctx.run_dir / rfiles["factory"]["path"], f"{base}/Factory/{project} FACTORY.pdf")
+    if combine_out.get("sheet"):
+        add("factory_sheet", ctx.run_dir / combine_out["sheet"]["path"], f"{base}/Factory/{project} Factory Sheet.xlsx")
+    if rfiles.get("review"):
+        add("redaction_review", ctx.run_dir / rfiles["review"]["path"],
+            f"{root}/{INTERNAL}/_REDACTION_REVIEW (INTERNAL ONLY).pdf")
+    if rfiles.get("report"):
+        add("redaction_report", ctx.run_dir / rfiles["report"]["path"], f"{root}/{INTERNAL}/_REDACTION_REPORT.csv")
+    for key in extract_out.get("order") or []:
+        d = (extract_out.get("docs") or {}).get(key) or {}
+        if d.get("review_json"):
+            stem = dropbox_safe(PurePosixPath(d["name"]).stem, "spec")
+            add("extraction_review", ctx.run_dir / d["review_json"], f"{root}/{INTERNAL}/_EXTRACTION_REVIEW - {stem}.json")
+
+    seen: dict[str, int] = {}
+    for e in entries:  # never let two files land on the same Dropbox path (Dropbox is case-insensitive)
+        p = e["dropbox_path"]
+        k = p.lower()
+        if k in seen:
+            seen[k] += 1
+            stem, dot, ext = p.rpartition(".")
+            e["dropbox_path"] = f"{stem} ({seen[k]}).{ext}" if dot else f"{p} ({seen[k]})"
+        else:
+            seen[k] = 1
+    return entries
+
+
+def run(ctx: RunContext) -> dict:
+    s = ctx.settings
+    db: Database = ctx.db
+    project = project_folder(ctx)
+    entries = build_entries(ctx, project)
+    existing = {r["dropbox_path"]: r for r in db.all("SELECT * FROM deliveries WHERE run_id = ?", (ctx.run_id,))}
+    keep_paths = set()
+    oversize = []
+    for e in entries:
+        local: Path = e["local"]
+        size = local.stat().st_size
+        sha, chash = file_hashes(local)
+        prev = existing.get(e["dropbox_path"])
+        keep_paths.add(e["dropbox_path"])
+        if prev and prev["status"] == "delivered" and prev["sha256"] == sha:
+            continue  # already confirmed in an earlier attempt
+        over = size > s.output_flag_bytes
+        if over:
+            oversize.append(e["dropbox_path"])
+        rel = str(local.relative_to(ctx.run_dir))
+        if prev:
+            db.update("deliveries", prev["id"], local_path=rel, bytes=size, sha256=sha, status="pending", attempts=0,
+                      last_error=None, next_attempt_at=time.time(), kind=e["kind"], oversize=1 if over else 0,
+                      content_hash=chash, dropbox_meta=None)
+        else:
+            db.execute("""INSERT INTO deliveries (run_id, kind, local_path, dropbox_path, bytes, sha256, status,
+                          next_attempt_at, oversize, content_hash) VALUES (?,?,?,?,?,?, 'pending', ?, ?, ?)""",
+                       (ctx.run_id, e["kind"], rel, e["dropbox_path"], size, sha, time.time(), 1 if over else 0, chash))
+    for path, row in existing.items():
+        if path not in keep_paths:
+            db.execute("DELETE FROM deliveries WHERE id = ?", (row["id"],))
+    rows = db.all("SELECT * FROM deliveries WHERE run_id = ?", (ctx.run_id,))
+    pending = [r for r in rows if r["status"] != "delivered"]
+    folder = f"{s.dropbox_root}/{project}/{SUBFOLDER}"
+    db.update_run(ctx.run_id, output_path=folder)
+    ctx.log(f"Delivery manifest: {len(rows)} file(s), {len(pending)} waiting for n8n upload"
+            + (f" (folder '{project}': another email already uses the plain project name)"
+               if project != (ctx.load_output("decide") or {})["project"]["folder"] else "")
+            + (f"; {len(oversize)} over {s.output_flag_bytes // (1024 * 1024)} MB" if oversize else ""), stage="deliver",
+            level="warn" if oversize else "info")
+    return {"folder": folder, "files": len(rows), "pending": len(pending), "oversize": oversize,
+            "paths": [e["dropbox_path"] for e in entries],
+            "review_notes": [f"Output over {s.output_flag_bytes // (1024 * 1024)} MB: {p}" for p in oversize]}
+
+
+def summary_line(out: dict) -> str:
+    return f"{out.get('files', 0)} file(s) for {out.get('folder', '')}"

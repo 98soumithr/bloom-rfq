@@ -119,7 +119,25 @@ def pick(boxes: list[tuple], code: str | None, codes_y: dict[str, float]) -> lis
     return [bx for bx in mine if min(bx[2], main[2]) - max(bx[0], main[0]) > 0.3 * min(bx[2] - bx[0], main[2] - main[0])]
 
 
-def render_crop(page, boxes: list[tuple], dest: Path) -> Path:
+def _is_blank_crop(img) -> bool:
+    """True when the crop is a flat block of colour, not a photograph.
+
+    16 Oct 2026 (Summit House): SPK-301-DL.jpg shipped as a solid black banner,
+    because pick() takes the largest image on the page and nothing ever looks at
+    the result. Measured over 36 real crops from the 15 Oct runs: the highest
+    dominant-bucket share of a genuine product photo was 92.3% (LT-0200 factory
+    page), while the black banner was 98.3% with a mean luminance of 4/255. Only a DARK flat block is rejected: a bright one (LA-903, LT-17) is a real photo on a white ground. Both
+    conditions are required - plenty of good crops are "mostly white" because
+    spec sheets put products on a white ground (DF-901 is 90.6% at mean 251).
+    """
+    h = img.convert("L").histogram()
+    n = sum(h) or 1
+    dominant = max(sum(h[i:i + 16]) for i in range(0, 256, 16)) / n
+    mean = sum(i * c for i, c in enumerate(h)) / n
+    return dominant >= 0.95 and mean < 40
+
+
+def render_crop(page, boxes: list[tuple], dest: Path) -> Path | None:
     W, H = page.get_size()
     l = max(0.0, min(b[0] for b in boxes) - PAD_PT)
     bt = max(0.0, min(b[1] for b in boxes) - PAD_PT)
@@ -127,6 +145,8 @@ def render_crop(page, boxes: list[tuple], dest: Path) -> Path:
     t = min(H, max(b[3] for b in boxes) + PAD_PT)
     scale = min(6.0, max(2.0, TARGET_PX / max(r - l, t - bt, 1)))
     img = page.render(scale=scale, crop=(l, bt, W - r, H - t)).to_pil().convert("RGB")
+    if _is_blank_crop(img):
+        return None   # a banner or blank panel, not the product: fall back to the redacted page
     dest.parent.mkdir(parents=True, exist_ok=True)
     img.save(dest, "JPEG", quality=90)
     return dest
@@ -202,7 +222,9 @@ def crop_items(src: Path, items: list[dict], out_dir: Path,
                 else:
                     page = pdf[p - 1]
                 try:
-                    out[it["code"]] = render_crop(page, chosen, dest)
+                    made = render_crop(page, chosen, dest)
+                    if made is not None:
+                        out[it["code"]] = made
                 finally:
                     page.close()
                 break

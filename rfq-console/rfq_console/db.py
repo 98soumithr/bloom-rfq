@@ -182,6 +182,94 @@ CREATE TABLE IF NOT EXISTS master_log (
 CREATE INDEX IF NOT EXISTS ix_master_log_status ON master_log(status, next_attempt_at);
 
 -- Retention purges (local run files) and redactor purge calls, for the record.
+CREATE TABLE IF NOT EXISTS issues (
+    id INTEGER PRIMARY KEY,
+    run_id TEXT,
+    component TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT 'normal' CHECK (severity IN ('blocking','normal','minor')),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','ack','fixed','wontfix')),
+    reporter TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolution TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_issues_status ON issues(status, created_at);
+CREATE INDEX IF NOT EXISTS ix_issues_run ON issues(run_id);
+
+CREATE TABLE IF NOT EXISTS issue_files (
+    id INTEGER PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    path TEXT NOT NULL,
+    content_type TEXT,
+    bytes INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_issue_files ON issue_files(issue_id);
+
+CREATE TABLE IF NOT EXISTS issue_notes (
+    id INTEGER PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'human',
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_issue_notes ON issue_notes(issue_id, id);
+
+CREATE TABLE IF NOT EXISTS issue_fixes (
+    id INTEGER PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'working'
+        CHECK (status IN ('working','ready','error')),
+    requested_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    took_s REAL,
+    shots_read INTEGER NOT NULL DEFAULT 0,
+    files_read TEXT NOT NULL DEFAULT '[]',
+    understood TEXT NOT NULL DEFAULT '',
+    diagnosis TEXT NOT NULL DEFAULT '',
+    confidence TEXT NOT NULL DEFAULT '',
+    needs_more TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    risk TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '[]',
+    changes TEXT NOT NULL DEFAULT '[]',
+    checks TEXT NOT NULL DEFAULT '[]',
+    appliable INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    trace TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_issue_fixes ON issue_fixes(issue_id, id);
+
+CREATE TABLE IF NOT EXISTS handnote_jobs (
+    id INTEGER PRIMARY KEY,
+    run_id TEXT,
+    project TEXT NOT NULL DEFAULT '',
+    scan_name TEXT NOT NULL,
+    scan_sha256 TEXT NOT NULL,
+    sheet_name TEXT NOT NULL DEFAULT '',
+    dropbox_path TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'working'
+        CHECK (status IN ('working','ready','nothing','error','delivered')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    took_s REAL,
+    pages INTEGER NOT NULL DEFAULT 0,
+    fixtures INTEGER NOT NULL DEFAULT 0,
+    cells_changed INTEGER NOT NULL DEFAULT 0,
+    result TEXT NOT NULL DEFAULT '{}',
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_handnote_jobs ON handnote_jobs(status, id);
+CREATE INDEX IF NOT EXISTS ix_handnote_scan ON handnote_jobs(scan_sha256, project);
+
 CREATE TABLE IF NOT EXISTS purges (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
@@ -204,6 +292,8 @@ MIGRATIONS = [
     ("notifications", "attempts", "ALTER TABLE notifications ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"),
     ("notifications", "handouts", "ALTER TABLE notifications ADD COLUMN handouts INTEGER NOT NULL DEFAULT 0"),
     ("notifications", "html", "ALTER TABLE notifications ADD COLUMN html TEXT"),
+    ("issues", "subject_text", "ALTER TABLE issues ADD COLUMN subject_text TEXT"),
+    ("runs", "shadow", "ALTER TABLE runs ADD COLUMN shadow INTEGER NOT NULL DEFAULT 0"),
 ]
 
 ACTIVE_STATUSES = ("queued", "running", "waiting_disk", "waiting_service")

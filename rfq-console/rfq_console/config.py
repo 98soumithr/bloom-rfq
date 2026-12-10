@@ -63,6 +63,14 @@ class Settings:
 
     anthropic_api_key: str = ""
     classifier_model: str = "claude-sonnet-4-6"
+    # The maintenance assistant that reads problem reports. Same credential as
+    # the pipeline, its own model setting, so it can be pointed at a stronger
+    # model for reading code without disturbing the page classifier that every
+    # run depends on.
+    assist_model: str = "claude-sonnet-4-6"
+    # Reads handwritten marks off a scan. Tuned against Tresind, SOCO and
+    # Hamilton in September; changing it means re-proving against those.
+    handnotes_model: str = "claude-sonnet-4-6"
     claude_check_s: float = 600.0
     classify_confidence_threshold: float = 0.7
     llm_timeout_s: int = 60
@@ -81,16 +89,38 @@ class Settings:
     redactor_url: str = "http://bloom-rfq-ocr-service-1:8000"
     redactor_poll_s: float = 25.0
     redactor_min_budget_s: int = 20 * 60
+    # How long a job may sit at the SAME stage before we call it hung. A slow
+    # job is not a failed job: the services report their stage as they work, so
+    # this watches progress rather than the clock.
+    redactor_stall_s: int = 25 * 60
     redactor_per_page_s: int = 60
     redactor_queue_budget_s: int = 2 * 3600
     redactor_poll_grace_s: int = 300
     # TEST ONLY. When false, the "Treat this file as NOT redacted" / missing-key hard-fail rules are
     # recorded as informational flags instead of failing the run. Never set false in production.
     redactor_unverified_is_fatal: bool = True
+    # 9 Dec 2026 (Sunny/Jordan): a redaction flag must never block delivery.
+    # An over-redaction finding (a box over picture content, e.g. a designer
+    # logo) is now informational: the sheet, item folders and the redacted PDF
+    # all deliver, with the PDF flagged 'may need review'. The unverified rule
+    # above stays fatal -- that one means names might still be readable.
+    redactor_overredaction_is_fatal: bool = False
     health_urls: list[tuple[str, str]] = field(default_factory=list)
     required_services: list[str] = field(default_factory=lambda: ["extraction", "redaction"])
 
     alert_email: str = "manyamsoumithreddy@gmail.com"
+    # Who the alerts go TO: the trigger list - the senders allowed to start a run.
+    # The people who get told are then exactly the people who can act. Held here
+    # rather than hardcoded in notify, so adding a sender is one env change.
+    # ALERT_RECIPIENTS overrides it; an empty list falls back to alert_email.
+    alert_recipients: list[str] = field(default_factory=lambda: [
+        "jenny@bloomlightinggroup.com",
+        "chris@bloomlightinggroup.com",
+    ])
+    # CC on every completion alert (Jordan). ALERT_CC overrides it.
+    alert_cc: list[str] = field(default_factory=lambda: [
+        "jordan@seemoreco.com",
+    ])
     # The address our alerts are sent FROM (the n8n Gmail account). Empty = SMTP_FROM, else ALERT_EMAIL.
     alert_sender: str = ""
     notify_max_attempts: int = 10     # failed sends (ok:false) before an alert is marked failed
@@ -103,21 +133,25 @@ class Settings:
     smtp_from: str = ""
     smtp_starttls: bool = True
 
-    dropbox_root: str = "/DEMO"
+    dropbox_root: str = "/BLG/SHADOW - PROJECTS QUOTED 2026-2027 CHINA"
     dropbox_web_base: str = "https://www.dropbox.com/home"
     # Master Quote Sheet (7 Oct 2026): rows logged through n8n; the path may be a Dropbox "id:..." or a path.
     master_sheet_enabled: bool = True
-    master_sheet_path: str = "id:hqawGqelv-4AAAAAAAAAKg"  # TEST Bloom Master Quote Sheet 2026.xlsx
+    master_sheet_path: str = "id:p3BeggtATQAAAAAAAAAPfg"  # SHADOW copy of Bloom Master Quote Sheet 2026.xlsx
+    #        production sheet, for the cutover: id:p3BeggtATQAAAAAAAAAO5g
     master_sheet_max_attempts: int = 12
 
     # NDA retention: local run files are purged this long after a run finishes; the redactor's
     # own purge endpoint is called once per redactor_purge_every_s (full mode).
-    retention_days: float = 5.0
+    retention_days: float = 30.0
     purge_every_s: int = 3600
     redactor_purge_every_s: int = 24 * 3600
 
     # Limits
-    max_eml_bytes: int = 150 * MB
+    # Raised from 150 MB on 19 Nov 2026: a 147 MB RFQ arrived and the old
+    # ceiling left almost no headroom. Ingest streams to disk in 1 MB chunks,
+    # so a bigger number costs disk, not memory.
+    max_eml_bytes: int = 300 * MB
     zip_max_total_bytes: int = 1 * GB
     zip_max_files: int = 500
     zip_max_ratio: float = 100.0
@@ -145,6 +179,8 @@ class Settings:
     admin_email: str = ""
     admin_password: str = ""
     worker_enabled: bool = True
+    worker_threads: int = 1          # >1 runs several RFQs at once; claim_next is
+                                     # safe for it (db.tx uses BEGIN IMMEDIATE)
     health_poll_s: int = 15
 
     @property
@@ -195,6 +231,8 @@ class Settings:
             session_max_age_s=_int("SESSION_MAX_AGE_S", 12 * 3600),
             anthropic_api_key=_env("ANTHROPIC_API_KEY"),
             classifier_model=_env("CLASSIFIER_MODEL", "claude-sonnet-4-6"),
+            assist_model=_env("ASSIST_MODEL", "claude-sonnet-4-6"),
+            handnotes_model=_env("HANDNOTES_MODEL", "claude-sonnet-4-6"),
             claude_check_s=_float("CLAUDE_CHECK_S", 600.0),
             classify_confidence_threshold=_float("CLASSIFY_CONFIDENCE_THRESHOLD", 0.7),
             llm_timeout_s=_int("LLM_TIMEOUT_S", 60),
@@ -212,13 +250,19 @@ class Settings:
             redactor_url=_env("REDACTOR_URL", "http://bloom-rfq-ocr-service-1:8000").rstrip("/"),
             redactor_poll_s=_float("REDACTOR_POLL_S", 25.0),
             redactor_min_budget_s=_int("REDACTOR_MIN_BUDGET_S", 20 * 60),
+            redactor_stall_s=_int("REDACTOR_STALL_S", 25 * 60),
             redactor_per_page_s=_int("REDACTOR_PER_PAGE_S", 60),
             redactor_queue_budget_s=_int("REDACTOR_QUEUE_BUDGET_S", 2 * 3600),
             redactor_poll_grace_s=_int("REDACTOR_POLL_GRACE_S", 300),
             redactor_unverified_is_fatal=_bool("REDACTOR_UNVERIFIED_IS_FATAL", True),
+            redactor_overredaction_is_fatal=_bool("REDACTOR_OVERREDACTION_IS_FATAL", False),
             health_urls=parse_health_urls(_env("HEALTH_URLS")),
             required_services=[s.strip() for s in _env("REQUIRED_SERVICES", "extraction,redaction").split(",") if s.strip()],
             alert_email=_env("ALERT_EMAIL", "manyamsoumithreddy@gmail.com"),
+            alert_recipients=[a.strip() for a in
+                              _env("ALERT_RECIPIENTS", "jenny@bloomlightinggroup.com,chris@bloomlightinggroup.com").split(",") if a.strip()],
+            alert_cc=[a.strip() for a in
+                      _env("ALERT_CC", "jordan@seemoreco.com").split(",") if a.strip()],
             alert_sender=_env("ALERT_SENDER"),
             notify_max_attempts=_int("NOTIFY_MAX_ATTEMPTS", 10),
             notify_max_handouts=_int("NOTIFY_MAX_HANDOUTS", 30),
@@ -230,14 +274,16 @@ class Settings:
             smtp_from=_env("SMTP_FROM"),
             smtp_starttls=_bool("SMTP_STARTTLS", True),
             master_sheet_enabled=_bool("MASTER_SHEET_ENABLED", True),
-            master_sheet_path=_env("MASTER_SHEET_PATH", "id:hqawGqelv-4AAAAAAAAAKg"),
+            master_sheet_path=_env("MASTER_SHEET_PATH", "id:p3BeggtATQAAAAAAAAAPfg"),
             master_sheet_max_attempts=_int("MASTER_SHEET_MAX_ATTEMPTS", 12),
-            dropbox_root="/DEMO",  # 7 Oct 2026 (Sunny): test output goes to /DEMO (3-6 Oct: Jordan's TEST folder)
+            dropbox_root="/BLG/SHADOW - PROJECTS QUOTED 2026-2027 CHINA",  # 27 Oct 2026: the client's shadow folder,
+            #        shared with rfq-agent@bloomlightinggroup.com. Production folder for the
+            #        cutover: /BLG/PROJECTS QUOTED 2026-2027 CHINA (not shared with the agent yet).
             dropbox_web_base=_env("DROPBOX_WEB_BASE", "https://www.dropbox.com/home").rstrip("/"),
-            retention_days=_float("RETENTION_DAYS", 5.0),
+            retention_days=_float("RETENTION_DAYS", 30.0),
             purge_every_s=_int("PURGE_EVERY_S", 3600),
             redactor_purge_every_s=_int("REDACTOR_PURGE_EVERY_S", 24 * 3600),
-            max_eml_bytes=_int("MAX_EML_BYTES", 150 * MB),
+            max_eml_bytes=_int("MAX_EML_BYTES", 300 * MB),
             zip_max_total_bytes=_int("ZIP_MAX_TOTAL_BYTES", 1 * GB),
             zip_max_files=_int("ZIP_MAX_FILES", 500),
             zip_max_ratio=_float("ZIP_MAX_RATIO", 100.0),
@@ -260,6 +306,7 @@ class Settings:
             admin_email=_env("ADMIN_EMAIL"),
             admin_password=_env("ADMIN_PASSWORD"),
             worker_enabled=_bool("WORKER_ENABLED", True),
+            worker_threads=_int("WORKER_THREADS", 1),
             health_poll_s=_int("HEALTH_POLL_S", 15),
         )
 

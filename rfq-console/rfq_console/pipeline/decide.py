@@ -89,6 +89,33 @@ def run(ctx: RunContext) -> dict:
             review_notes.append(f"Procurement form with item codes treated as RFQ: {_names(promoted_forms)}.")
     promoted_form_ids = {f["id"] for f in promoted_forms}
 
+    # ---------- a document with item codes on it is spec content (decision 16 Oct, Syracuse).
+    # Syracuse attached two "Lighting Index" PDFs. classify read them and wrote down 37 fixture
+    # codes, then labelled them support_doc -- a fair call, an index is not a cut sheet. But the
+    # line above selects by label only, so specs came out empty and the whole RFQ was skipped
+    # with "forward the files as attachments" for files already attached. The codes sat unread.
+    # Decide on the evidence, not the sticker. Across every run on disk support_doc carries codes
+    # 8 times out of 8, while noise and photo never carry any, so this cannot promote junk.
+    # One code is enough: a one-item RFQ is still an RFQ.
+    # Same guard as the two blocks above -- only when nothing else is processable -- so this can
+    # only turn a SKIP into a PROCESS, never change a run that already works.
+    promoted_coded = []
+    if not specs and not body_detail:
+        skip_labels = SPEC_LABELS | {"noise", "photo", "procurement_form", "unknown"}
+        promoted_coded = [f for f in docs if not f["held"] and eff(f) not in skip_labels
+                          and json.loads(f["item_codes"] or "[]")]
+        if promoted_coded:
+            specs = specs + promoted_coded
+            n_codes = sum(len(json.loads(f["item_codes"] or "[]")) for f in promoted_coded)
+            kinds = _join(sorted({LABEL_TITLES.get(eff(f), eff(f) or "?") for f in promoted_coded}))
+            specs_note = (f"Processed on the evidence, not the label: {_names(promoted_coded)} "
+                          f"({kinds}) carries {n_codes} item code(s). No per-item cut sheets were "
+                          "attached, so identity and quantities come from this roster only -- "
+                          "check the factory sheet before it goes out.")
+            review_notes.append(specs_note)
+            ctx.log(specs_note, stage="decide", level="warn")
+    promoted_coded_ids = {f["id"] for f in promoted_coded}
+
     # ---------- project name (subject first, document fallback)
     project = body.get("project") or derive_project_name(None)
     if project.get("source") != "subject":

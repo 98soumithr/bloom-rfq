@@ -1,0 +1,90 @@
+{%- macro csum(statuses) -%}{%- set n = namespace(v=0) -%}{%- for s in statuses -%}{%- set n.v = n.v + counts.get(s, 0) -%}{%- endfor -%}{{ n.v }}{%- endmacro -%}
+<div id="runs-table" class="runs-block" hx-get="{{ root }}/console/runs/table?{{ params }}{% if offset %}&offset={{ offset }}{% endif %}" hx-trigger="every 10s" hx-swap="outerHTML">
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-top"><span class="kpi-label">Emails received</span><span class="kpi-ico k-neutral"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg></span></div>
+      <div class="kpi-value">{{ total }}</div>
+      <div class="kpi-sub">all time, excluding own alerts</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="kpi-label">In progress</span><span class="kpi-ico k-run"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg></span></div>
+      <div class="kpi-value">{{ csum(filters['active'][1]) }}</div>
+      <div class="kpi-sub">queued, running or waiting</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="kpi-label">Delivered</span><span class="kpi-ico k-ok"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span></div>
+      <div class="kpi-value">{{ csum(('done', 'done_review')) }}</div>
+      <div class="kpi-sub">{{ counts.get('done_review', 0) }} flagged for review</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="kpi-label">Failed</span><span class="kpi-ico k-bad"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg></span></div>
+      <div class="kpi-value">{{ counts.get('failed', 0) }}</div>
+      <div class="kpi-sub">need a rerun or a fix</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="kpi-label">Skipped</span><span class="kpi-ico k-skip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></span></div>
+      <div class="kpi-value">{{ counts.get('skipped', 0) }}</div>
+      <div class="kpi-sub">not an RFQ, links only, forms</div>
+    </div>
+  </div>
+
+  <div class="card table-card">
+    <nav class="tabs" aria-label="Filter by status">
+      {% for key, (label, statuses) in filters.items() %}
+        {% if statuses %}{% set cnt = csum(statuses) %}{% else %}{% set cnt = total %}{% endif %}
+        <a href="{{ root }}/console/runs?{% if key %}status={{ key }}{% endif %}{% if q %}&q={{ q|urlquote }}{% endif %}" class="filter tab {% if key == status %}active{% endif %} f-{{ key or 'all' }}"{% if key == status %} aria-current="page"{% endif %}>{{ label }} <span class="count">{{ cnt }}</span></a>
+      {% endfor %}
+    </nav>
+    <div class="scroll-x">
+    <table class="runs">
+      <thead>
+        <tr>
+          <th>Project</th>
+          <th class="c-status">Status</th>
+          <th>Reason</th>
+          <th class="c-from">From</th>
+          <th class="c-time">Received</th>
+          <th class="num c-items">Items</th>
+          <th class="c-dur">Duration</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for item in runs %}{% set r = item.row %}
+        <tr class="st-{{ r.status }} clickable" data-peek="{{ root }}/console/runs/{{ r.id }}/peek" tabindex="0" aria-label="Open {{ r.project_name or r.id }}">
+          <td class="c-project">
+            <div class="proj">
+              <span class="proj-tile" aria-hidden="true">{{ (r.project_name or '?')[:1]|upper }}</span>
+              <div class="proj-text">
+                <a class="run-link" href="{{ root }}/console/runs/{{ r.id }}">{{ r.project_name or '(no project yet)' }}</a>
+                {% if r.project_source == 'document' %}<span class="tag tag-warn" title="The subject had no usable name">name from document</span>{% elif r.project_source == 'placeholder' %}<span class="tag tag-warn">placeholder name</span>{% endif %}
+                <div class="tiny muted ellipsis" title="{{ r.subject }}">{{ r.subject or '(no subject)' }}</div>
+              </div>
+            </div>
+          </td>
+          <td class="c-status">{% with badge = item.badge %}{% include "_badge.html" %}{% endwith %}
+            {% if r.output_path and r.status in ('done', 'done_review') %}<div><span class="out-pill" title="{{ r.output_path }}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>In Dropbox</span></div>
+            {% elif r.pipeline_mode == 'shadow' and r.decision == 'process' %}<div class="tiny muted" title="Shadow mode: would process, nothing uploaded">shadow — not uploaded</div>{% endif %}</td>
+          <td class="c-reason"><div class="clamp" title="{{ r.reason or '' }}">{{ r.reason or '—' }}</div></td>
+          <td class="c-from"><span title="{{ r.from_addr }}">{{ r.from_addr|display_name }}</span></td>
+          <td class="c-time" title="Run {{ r.id }}"><time datetime="{{ r.received_at }}" data-local>{{ r.received_at|fmt_time }}</time></td>
+          <td class="num c-items">{{ r.item_count if r.item_count else '—' }}</td>
+          <td class="c-dur">{{ item.duration|fmt_duration }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7" class="empty">
+          <div class="empty-ico" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></div>
+          <div class="empty-title">{% if q or status %}No runs match this filter{% else %}No runs yet{% endif %}</div>
+          <div class="empty-sub">{% if q or status %}Try another status or clear the search.{% else %}n8n posts every email that reaches the RFQ inbox here, within about a minute.{% endif %}</div>
+        </td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% if more or offset %}
+    <div class="pager">
+      {% if offset %}<a class="btn btn-sm" href="{{ root }}/console/runs?{{ params }}&offset={{ [offset - 100, 0]|max }}">Newer</a>{% endif %}
+      {% if more %}<a class="btn btn-sm" href="{{ root }}/console/runs?{{ params }}&offset={{ offset + 100 }}">Older</a>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>

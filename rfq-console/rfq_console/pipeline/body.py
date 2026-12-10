@@ -334,11 +334,12 @@ Return ONLY a JSON object:
  "room_multipliers": [{"rooms": int, "items": [str], "text": "short quote"}],
  "changes": [{"code": str|null, "item": str|null, "field": "cct"|"finish"|"material"|"lamping"|"dimensions"|"shade"|"mounting"|"other", "value": str, "text": "short quote"}],
  "instructions_ignored": ["short quote of salesperson instructions about freight, pricing, competitors, who to send the quote to"]}
-Rules: options = alternatives the client wants quoted for the SAME fixture (e.g. "acrylic shade" and "linen shade"); keep them on one fixture. fixtures = only fixture-level RFQ detail written in the text (a described light fitting with dimensions/finish/quantity), not references to attachments. quantities: include per-code quantities like "500: 200" (code "500", qty 200). Never treat freight, pricing or competitor instructions as fixture data. Use [] / false when absent.
+Rules: options = alternatives the client wants quoted for the SAME fixture (e.g. "acrylic shade" and "linen shade"); keep them on one fixture. fixtures = only fixture-level RFQ detail written in the text (a described light fitting with dimensions/finish/quantity), not references to attachments. quantities: include per-code quantities like "500: 200" (code "500", qty 200). Never treat freight, pricing or competitor instructions as fixture data. Use [] / false when absent. The forwarder's own words (the SALESPERSON NOTE) and the client thread OVERRIDE the attached documents: when the note gives a quantity, a model-room count, or a spec change for an item, that value is authoritative and wins over whatever the attached spec sheet says for the same item. Always capture it so the override is applied.
 Reading real emails:
 - Specs are often written as bullets, headings ("Overall", "Base", "Shade") or "Chandelier (4 qty): 5' Dia x 5' OAH" with the dimensions on the next line: merge a named fixture and the lines under it into ONE fixture.
 - Fixtures described only in the email text count, even when the email also mentions attachments that are not attached.
 - When a quantity is revised later in the thread ("Revised quantities: Desk lamp: 607"), use the most recent statement (the one nearest the top of the thread) and do not also list the superseded one.
+- "Production quantities are ..." / "production qty ..." / "for production ..." names PRODUCTION (guestroom / GR) quantities, written inline or as a list ("production quantities are 200 for GR-500, 50 for GR-501" or "Production quantities: GR-500: 200"). List each under quantities with its code and qty. These are distinct from model-room quantities: a model-room count goes under model_room.quantities, a production count goes under quantities. Capture both when the note gives both.
 - model_room.requested is true when the email asks for model-room or mock-up pricing, or gives model-room quantities ("(1) for model room").
 - room_multipliers: when the email gives a number of rooms / keys / units AND says which items that count applies to ("100 guestrooms: desk lamp and bedside sconce, quantities are per room", "GR-LT-05 x 100 rooms"), list the room count and those items (codes or names exactly as written). The sheet quantity of each such item becomes its per-room quantity x rooms. If the email gives a room count without saying which items it applies to, return [] for it. A room count is never a quantity: do not also list it under quantities.
 - changes: the client asks to change an item that is already in the attached documents, named by its code ("For DF-02, -03 and -04, can the color temperature be increased to 3000k?", "DF-06 metal finish bronze instead of the satin brass"). One entry per item code and per field: field "cct" with value like "3000K", "finish" with the new finish ("bronze"), etc.; anything else is field "other" with the request as value. Use the most recent request in the thread. A quantity change goes ONLY in quantities, never in changes. An item removed from scope is not a change. Such items are NOT fixtures: fixtures are only items described in the text itself, so a code with nothing but a change request must not be listed under fixtures."""
@@ -347,9 +348,41 @@ Reading real emails:
 CHANGE_FIELDS = {"cct", "finish", "material", "lamping", "dimensions", "shade", "mounting", "other"}
 
 
+def _trim_body_noise(text: str) -> str:
+    """Drop obvious non-item noise before sending a large body to the LLM (The Laureate,
+    3 Dec 2026): bare URL lines, long tracking/query strings, social-media and holiday-hours
+    boilerplate. Keeps lines with item codes, descriptions, dimensions and quantities so the
+    coded schedule survives while the prompt shrinks enough to answer within the timeout."""
+    keep = []
+    for ln in (text or "").splitlines():
+        s = ln.strip()
+        if not s:
+            keep.append(ln); continue
+        low = s.lower()
+        # a line that is essentially just a URL / tracking blob
+        if re.match(r"^<?https?://", s) or ("urldefense.proofpoint" in low):
+            continue
+        if low.startswith(("[image:", "facebook", "instagram", "linkedin", "twitter")) and "http" in low:
+            continue
+        if re.search(r"closed:\s*(dec|jan|nov)|open:\s*regular hours", low):
+            continue
+        # collapse an over-long line that is mostly a query string
+        if len(s) > 300 and s.count("&") + s.count("=") > 8 and " " not in s[:120]:
+            continue
+        keep.append(ln)
+    return "\n".join(keep)
+
+
 def llm_extract(ctx: RunContext, note: str, client: str) -> dict:
-    prompt = f"SALESPERSON NOTE:\n-----\n{note[:6000]}\n-----\nCLIENT THREAD:\n-----\n{client[:14000]}\n-----"
-    data = ask_json(ctx.settings, BODY_SYSTEM, prompt, max_tokens=2500)
+    # The Laureate (3 Dec 2026): a coded schedule in the body can be large AND buried in
+    # dozens of vendor URLs and boilerplate. Strip that noise so the real items fit, give a
+    # bigger (but not unbounded) answer budget, and salvage a reply the budget truncated.
+    client = _trim_body_noise(client)
+    # Generous headroom (The Laureate was 23k chars / 50 items): cover far larger multi-area
+    # schedules, give the model room to answer, and a long timeout so a big read can finish.
+    # The coded_schedule_fixtures() backup still catches everything with no timeout if this fails.
+    prompt = f"SALESPERSON NOTE:\n-----\n{note[:20000]}\n-----\nCLIENT THREAD:\n-----\n{client[:80000]}\n-----"
+    data = ask_json(ctx.settings, BODY_SYSTEM, prompt, max_tokens=12000, repair=True, timeout=180)
     fixtures, quantities = [], []
     for f in data.get("fixtures") or []:
         if not isinstance(f, dict) or not f.get("description"):
@@ -362,10 +395,24 @@ def llm_extract(ctx: RunContext, note: str, client: str) -> dict:
         opts = [str(o)[:200] for o in (f.get("options") or []) if o]
         if opts:
             fields["options"] = opts
-        fixtures.append({"text": text[:400], "noun": str(f.get("description"))[:40].lower(),
-                         "dimensions": bool(f.get("dimensions")), "finish": bool(f.get("finish")),
-                         "qty": int(q) if isinstance(q, (int, float)) else None, "source": src, "kind": "llm",
-                         "code": f.get("code"), "fields": fields})
+        codes = split_item_codes(f.get("code")) or [None]
+        for one in codes:
+            item = {"text": text[:400], "noun": str(f.get("description"))[:40].lower(),
+                    "dimensions": bool(f.get("dimensions")), "finish": bool(f.get("finish")),
+                    "qty": int(q) if isinstance(q, (int, float)) else None, "source": src, "kind": "llm",
+                    "code": one, "fields": dict(fields)}
+            if len(codes) > 1:
+                # Both items are real; what we do NOT know is which specification
+                # belongs to which, since the line describes them together. Say so
+                # rather than silently giving both the same spec as if it were read
+                # for each.
+                item["split_from"] = str(f.get("code"))
+                item["fields"] = dict(fields, description=(
+                    (fields.get("description") or "")
+                    + f" [one of {len(codes)} items named together on one line as "
+                      f"{f.get('code')!r}; the line does not say which specification "
+                      f"belongs to which code - confirm before quoting]").strip()[:400])
+            fixtures.append(item)
     for q in data.get("quantities") or []:
         if isinstance(q, dict) and isinstance(q.get("qty"), (int, float)):
             src = q.get("source") if q.get("source") in ("salesperson_note", "client_text") else "client_text"
@@ -405,6 +452,70 @@ def fixture_detail_sufficient(fixtures: list[dict]) -> bool:
         # (e.g. "17 floor lamp shades, 2 table lamp shades" with reference photos).
         named = f.get("code") or f.get("noun") or (f.get("fields") or {}).get("description")
         if f.get("qty") is not None and named:
+            return True
+        # 11 Oct 2026 (River District): an item CODE plus any one spec signal.
+        # That RFQ was skipped as photos_only while carrying "L-7 / #44",
+        # a finish read out of the spec image, and a 2700K dimmable lamping
+        # note -- it failed only because the fixture has no dimensions (the
+        # email says the two fixtures are "the same style but different
+        # dimensions") and no numeric quantity ("two fixtures"). A code
+        # printed against a fixture is the strongest evidence there is that a
+        # real item is being specified; stronger than the noun accepted above.
+        if _real_item_code(f.get("code")) and signals >= 1:
+            return True
+    return False
+
+
+# A code a document prints against a fixture: LT-05, L-7, MR-LT-503, #44,
+# IH-LD111.1. Not a word, not a bare number, not a date.
+_ITEM_CODE_RE = re.compile(
+    r"^(?:#\s*\d{1,4}"
+    r"|[A-Z]{1,4}[\s\-_.]?\d{1,4}[A-Z]?(?:[\s\-_.]\d{1,3})?"
+    r"|[A-Z]{1,3}[\s\-_.][A-Z]{1,3}[\s\-_.]\d{1,4})$", re.I)
+
+
+def split_item_codes(code) -> list[str]:
+    """Every distinct item code in one code field.
+
+    A client line often names two items at once. River District's
+    "L-7 / #44 - Custom chandelier at clubroom ... same style in two different
+    dimensions" is two fixtures, and one came out, carrying a welded-together
+    code of L-7-#44.
+
+    Only split when EVERY non-empty part stands alone as a code. "A/2" is a
+    single code whose slash is part of it: _ITEM_CODE_RE rejects "A" and "2"
+    individually, so it stays whole. A mixture of one code and one non-code
+    means we would be guessing which half is the code, so that stays whole too.
+    """
+    if not code:
+        return []
+    raw = str(code).strip()
+    parts = [p.strip().strip(".:;") for p in re.split(r"[/|,]|\band\b|&", raw, flags=re.I)]
+    nonempty = [p for p in parts if p]
+    good = [p for p in nonempty if len(p) <= 14 and _ITEM_CODE_RE.match(p)]
+    if len(good) >= 2 and len(good) == len(nonempty):
+        out, seen = [], set()
+        for p in good:
+            k = re.sub(r"[\s\-_.]", "", p.upper())
+            if k not in seen:
+                seen.add(k)
+                out.append(p)
+        # Return the split even when dedupe left one: "LT-01 / LT-01" is one item
+        # called LT-01, not an item whose code is the whole string.
+        return out
+    return [raw]
+
+
+def _real_item_code(code) -> bool:
+    """True when `code` looks like a code a spec sheet prints, not prose.
+
+    A fixture line may carry two codes ("L-7 / #44"); either one counts.
+    """
+    if not code:
+        return False
+    for part in re.split(r"[/|,]", str(code)):
+        part = part.strip().strip(".:;")
+        if part and len(part) <= 14 and _ITEM_CODE_RE.match(part):
             return True
     return False
 
@@ -476,6 +587,128 @@ def image_body_text(ctx) -> tuple[str, list[str]]:
     return "\n\n".join(out), notes
 
 
+_CODE_LINE = re.compile(r"^[>\s]*\*?\s*([A-Z]{1,4}(?:-[A-Z]{1,5}){0,2}-\d{1,3}[A-Z]?)\s*\*?\s*$")
+_QTY_BOLD = re.compile(r"^[>\s]*\*\s*(\d{1,4})\s*\*\s*$")           # a bold number line, e.g. "> *6*"
+_UNIT_LINE = re.compile(r"^[>\s]*\*?\s*(EA|EACH|PC|PCS|SET|SETS)\b", re.I)
+_DIMS_LINE = re.compile(r"^[>\s]*\*?\s*(Dimensions?|Size)\b", re.I)
+
+
+def _clean_line(ln: str) -> str:
+    """Strip email quote markers and markdown bold from a body line."""
+    s = re.sub(r"^[>\s]*", "", ln)          # leading '> ' quote prefixes
+    return s.strip().strip("*").strip()
+
+
+def coded_schedule_fixtures(text: str, source: str) -> list[dict]:
+    """Recover a coded lighting schedule (e.g. GR-LTG-01 ... description ... qty) from body text.
+
+    The Laureate fallback (3 Dec 2026): a coded schedule pasted into the email body keeps its
+    item codes, each on its own (often quoted, bold) line, followed by a type/area tag line, a
+    1-2 line description, vendor + SKU, a Dimensions line, a bold QUANTITY, then a unit (EA).
+    Pairs each code with its description, dimensions, and the quantity that precedes the unit
+    line. Only keeps lighting codes (those containing an LTG segment) that have a usable
+    description. Deduplicates by code.
+    """
+    raw = (text or "").splitlines()
+    out, seen = [], set()
+    label = re.compile(r"^(?:[A-Z]{1,5}-[A-Z]{1,5}|Total\s*Qty|UOM|Link|Spec|Specs|Description|"
+                       r"Natural Light|View product|Dimensions?:?|Size:?|EA|Each|QTY|Qty)$", re.I)
+    for i, ln in enumerate(raw):
+        m = _CODE_LINE.match(ln)
+        if not m:
+            continue
+        code = m.group(1).upper()
+        # keep lighting codes only -- every real item here is <area>-LTG-NN; this drops
+        # furniture/hardware codes (SM-SC-522, CH-223) that match the generic code shape.
+        if "LTG" not in code:
+            continue
+        key = re.sub(r"[^A-Z0-9]", "", code)
+        if key in seen or len(key) < 5:
+            continue
+        # window of lines that belong to this item: up to the next code line
+        stop = len(raw)
+        for j in range(i + 1, min(i + 40, len(raw))):
+            if _CODE_LINE.match(raw[j]) and "LTG" in (_CODE_LINE.match(raw[j]).group(1).upper()):
+                stop = j
+                break
+        window = raw[i + 1:stop]
+
+        # description: first real text line, stitched with a following continuation line
+        desc = ""
+        for k, wl in enumerate(window):
+            cand = _clean_line(wl)
+            if not cand or label.match(cand) or _DIMS_LINE.match(wl):
+                continue
+            desc = cand
+            # stitch a wrapped 2nd line (e.g. "...Base with" / "English Pleated Shade")
+            if k + 1 < len(window):
+                nxt = _clean_line(window[k + 1])
+                if nxt and not label.match(nxt) and not _DIMS_LINE.match(window[k + 1]) \
+                        and not _QTY_BOLD.match(window[k + 1]) and len(nxt) < 60 \
+                        and (desc.endswith(("with", "and", "on", "-", "/", ",")) or desc[-1:].islower()):
+                    desc = (desc + " " + nxt).strip()
+            break
+
+        # dimensions: the "Dimensions:/Size:" line, cleaned
+        dims = None
+        for wl in window:
+            if _DIMS_LINE.match(wl):
+                dims = _clean_line(wl)[:300]
+                break
+
+        # quantity: a bold number immediately before a unit line (EA/EACH); fall back to a
+        # bold number anywhere in the window if no unit line is present.
+        qty = None
+        for a in range(len(window)):
+            qm = _QTY_BOLD.match(window[a])
+            if not qm:
+                continue
+            v = int(qm.group(1))
+            if not (1 <= v <= 5000):
+                continue
+            nxt = window[a + 1] if a + 1 < len(window) else ""
+            if _UNIT_LINE.match(nxt):          # the real qty cell
+                qty = v
+                break
+            if qty is None:
+                qty = v                        # tentative, keep looking for a unit-backed one
+
+        # vendor + SKU: the lines between the description and the Dimensions/qty block are
+        # usually "Vendor Name" then an alphanumeric SKU. Capture them into notes so the factory
+        # keeps the sourcing reference (The Laureate, 4 Dec 2026).
+        vendor, sku = None, None
+        for wl in window:
+            cand = _clean_line(wl)
+            if not cand or cand == desc or label.match(cand) or _DIMS_LINE.match(wl) \
+                    or _QTY_BOLD.match(wl) or _UNIT_LINE.match(wl) or cand.lower().startswith("view product") \
+                    or cand.startswith("http") or cand.startswith("<http"):
+                continue
+            # an SKU-ish token: mostly uppercase letters+digits, no spaces, 4-20 chars
+            if re.fullmatch(r"[A-Z0-9][A-Z0-9\-\.]{3,19}", cand) and any(ch.isdigit() for ch in cand):
+                if sku is None:
+                    sku = cand
+                continue
+            # otherwise the first prose line after the description is the vendor name.
+            # skip any line that is part of the description (incl. a wrapped continuation
+            # that got stitched into desc) so a description tail is not read as a vendor.
+            if cand in desc or desc.endswith(cand) or cand in (desc[-80:] if len(desc) > 40 else desc):
+                continue
+            if vendor is None and len(cand) < 60:
+                vendor = cand
+        note_bits = []
+        if vendor: note_bits.append(f"Vendor: {vendor}")
+        if sku: note_bits.append(f"SKU: {sku}")
+        notes = "; ".join(note_bits) or None
+
+        if not desc or len(desc) < 4:
+            continue
+        seen.add(key)
+        out.append({"description": desc[:400], "code": code, "dimensions": dims, "finish": None,
+                    "material": None, "shade": None, "quantity": qty, "options": [], "notes": notes,
+                    "source": source, "text": desc[:200]})
+    return out
+
+
 def run(ctx: RunContext) -> dict:
     s = ctx.settings
     un = ctx.load_output("unpack") or {}
@@ -530,6 +763,20 @@ def run(ctx: RunContext) -> dict:
         except LLMError as exc:
             llm_note = f"Claude body extraction failed ({exc}); used the heuristic instead."
             ctx.log(llm_note, stage="analyze_body", level="warn")
+            # The Laureate (3 Dec 2026): the heuristic alone misses coded tables, so
+            # recover a coded schedule from the body and flag the run for review.
+            coded = coded_schedule_fixtures(client_text, "client_text")
+            if coded:
+                have = {re.sub(r"[^A-Za-z0-9]", "", (f.get("code") or "")).upper()
+                        for f in result.get("fixtures") or []}
+                for cf in coded:
+                    k = re.sub(r"[^A-Za-z0-9]", "", cf["code"]).upper()
+                    if k and k not in have:
+                        result["fixtures"].append(cf)
+                        have.add(k)
+                ctx.log(f"Recovered {len(coded)} coded item(s) from the body after the LLM read failed",
+                        stage="analyze_body", level="warn")
+            result["extraction_degraded"] = True
 
     mr_signals = result["model_room_signals"]
     model_room = {
@@ -556,6 +803,7 @@ def run(ctx: RunContext) -> dict:
         "body_has_fixture_detail": fixture_detail_sufficient(result["fixtures"]),
         "method": method,
         "llm_note": llm_note,
+        "extraction_degraded": bool(result.get("extraction_degraded")),
         "project": project,
     }
     ctx.log(f"Body: {len(links)} link(s) ({len(out['file_share_links'])} file-share), "

@@ -15,6 +15,9 @@ _RFQ_PREFIX = re.compile(r"^\s*(?:rfq|r\.f\.q\.?|request\s+for\s+quot(?:e|ation)
 DROPBOX_REJECTED = re.compile(r'[\\/:*?"<>|]')
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _WS = re.compile(r"\s+")
+# An item/fixture code as printed (MR2-502, GR-500, COR-1370, LT-200, DF123, GMDL-500-LT).
+# Same shape as classify.CODE_RE: a subject that is ONLY such codes is not a project name.
+_ITEM_CODE = re.compile(r"\b([A-Z]{1,6}\d{0,2}(?:-[A-Z0-9]{1,4})+|[A-Z]{1,4}\d{2,4}[A-Z]?)\b", re.I)
 
 
 # 7 Oct 2026 (Jordan, Oct 6 deltas #6): the Houston test became "Houston Grand Hotel Return No Later Than 10-5".
@@ -82,6 +85,11 @@ def is_usable(name: str) -> bool:
     # A subject that is only noise words is not a project name.
     if name.lower() in {"rfq", "quote", "request", "pricing", "fyi", "see attached", "attached", "files", "specs"}:
         return False
+    # A subject that is only an item/fixture code (or a few of them) is not a project name:
+    # strip the codes and any separators; if no real word is left, fall through to the document name.
+    without_codes = _ITEM_CODE.sub(" ", name)
+    if len(re.sub(r"[^A-Za-z]", "", without_codes)) < 2:
+        return False
     return True
 
 
@@ -94,6 +102,7 @@ def dropbox_safe(name: str | None, fallback: str = "Unnamed RFQ", max_len: int =
     """
     cleaned = DROPBOX_REJECTED.sub("-", _CONTROL.sub(" ", name or ""))
     cleaned = cleaned.strip().rstrip(". ")
+    cleaned = cleaned.upper()  # ALL CAPS for every folder and file name (working doc, 26 Nov 2026)
     if len(cleaned) > max_len:
         cleaned = cleaned[:max_len].rstrip(". ")
     return cleaned or fallback

@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Redaction review - {{ r.project }}</title>
+<link rel="icon" href="{{ root }}/static/favicon.svg" type="image/svg+xml">
+<style>
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;
+ src:url("{{ root }}/static/fonts/inter-latin-wght-normal.woff2") format("woff2")}
+:root{
+  --page:#f8f9fa; --card:#fff; --ink:#202124; --mid:#5f6368; --soft:#80868b;
+  --line:#dadce0; --line2:#eceff1;
+  --blue:#1a73e8; --blue-dk:#1557b0; --blue-sf:#e8f0fe;
+  --red:#d93025; --red-sf:#fce8e6;
+  --amber-sf:#fef7e0; --amber:#b06000;
+  --green:#188038; --green-sf:#e6f4ea;
+  --f:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--page);color:var(--ink);font-family:var(--f);font-size:14px;
+ line-height:1.5;-webkit-font-smoothing:antialiased;
+ padding:32px max(16px,env(safe-area-inset-right,0)) 72px max(16px,env(safe-area-inset-left,0))}
+.wrap{max-width:1060px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+
+.top .back{margin:0;font-size:.8125rem}
+.top h1{margin:6px 0 2px;font-size:1.625rem;font-weight:500;letter-spacing:-.01em;
+ line-height:1.25;text-wrap:balance}
+.top .meta{margin:0;font-size:.8125rem;color:var(--mid)}
+
+.banner{display:flex;gap:12px;border-radius:8px;padding:14px 16px;font-size:.875rem}
+.banner .ic{flex:none;width:18px;height:18px;border-radius:50%;font-weight:700;font-size:12px;
+ line-height:18px;text-align:center;color:#fff}
+.banner b{display:block;font-weight:500;margin-bottom:2px}
+.b-stop{background:var(--red-sf);color:#5f1409}
+.b-stop .ic{background:var(--red)}
+.b-ok{background:var(--green-sf);color:#0d652d}
+.b-ok .ic{background:var(--green)}
+.b-warn{background:var(--amber-sf);color:#6b3b00}
+.b-warn .ic{background:var(--amber)}
+
+/* ---------- how to ---------- */
+.findings{background:var(--card);border:1px solid var(--line);border-radius:8px;
+ padding:18px 20px;display:flex;flex-direction:column;gap:14px}
+.findings h2{margin:0;font-size:.6875rem;font-weight:600;letter-spacing:.08em;
+ text-transform:uppercase;color:var(--soft)}
+.find{display:flex;gap:11px;align-items:flex-start}
+.find .fi{flex:none;width:9px;height:9px;border-radius:50%;margin-top:6px}
+.find.stop .fi{background:var(--red)}
+.find.leak .fi{background:var(--amber)}
+.fw{min-width:0}
+.fw b{display:block;font-size:.9375rem;font-weight:600}
+.fw span{font-size:.8125rem;color:var(--mid)}
+details.more{margin:0}
+details.more>summary{cursor:pointer;list-style:none;padding:13px 20px;font-size:.875rem;
+ font-weight:500;color:var(--blue);background:var(--card);border:1px solid var(--line);
+ border-radius:8px}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary:hover{background:#f8f9fa}
+details.more[open]>summary{border-radius:8px 8px 0 0;border-bottom:none;color:var(--ink)}
+details.more .wrapped{display:flex;flex-direction:column;gap:20px;padding:20px;
+ border:1px solid var(--line);border-top:none;border-radius:0 0 8px 8px}
+.howto{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px 20px}
+.howto h2{margin:0 0 12px;font-size:.6875rem;font-weight:600;letter-spacing:.08em;
+ text-transform:uppercase;color:var(--soft)}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:12px;
+ grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.steps li{display:flex;gap:10px;font-size:.875rem;color:var(--mid);min-width:0}
+.steps .n{flex:none;width:20px;height:20px;border-radius:50%;background:var(--blue-sf);
+ color:var(--blue-dk);font-size:.6875rem;font-weight:600;line-height:20px;text-align:center}
+.steps b{color:var(--ink);font-weight:500}
+
+/* ---------- page card ---------- */
+.pg{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.pg .hd{padding:14px 20px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}
+.pg .hd b{font-size:.9375rem;font-weight:500}
+.pg .hd span{font-size:.8125rem;color:var(--mid)}
+
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:0 20px 14px}
+.bar .hint{font-size:.8125rem;color:var(--mid)}
+.pg.drawing .bar .hint{color:var(--blue-dk);font-weight:500}
+
+.stage{position:relative;line-height:0;background:#fff;border-top:1px solid var(--line2);
+ border-bottom:1px solid var(--line2);user-select:none;-webkit-user-select:none;touch-action:pan-y}
+.stage img{width:100%;height:auto;display:block;-webkit-user-drag:none}
+.stage.draw{cursor:crosshair;touch-action:none;box-shadow:inset 0 0 0 3px var(--blue)}
+
+/* a box is HIDDEN (filled) or VISIBLE (hollow). nothing else. */
+.bx{position:absolute;margin:0;cursor:pointer}
+.bx input{position:absolute;opacity:0;width:1px;height:1px}
+.bx .mark{position:absolute;inset:0;border:2px solid var(--red);background:rgba(217,48,37,.16);
+ border-radius:2px;transition:background .1s,border-color .1s}
+/* point at a box and its fill drops away: read what is underneath before
+   deciding, without a label covering anything */
+.bx:hover .mark{background:transparent;border-color:var(--ink);
+ box-shadow:0 0 0 1px rgba(255,255,255,.9)}
+/* what a box covers is reported up here, never on top of the document */
+/* Always present. If this appeared only on hover it would resize the
+   toolbar, shift the page image, and bounce the cursor off the very box
+   being pointed at -- which is exactly what it did. */
+.inspect{flex:1 1 100%;min-width:0;font-size:.8125rem;color:var(--ink);background:#f1f3f4;
+ border-radius:6px;padding:7px 11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.inspect.idle{color:var(--soft);background:#f8f9fa}
+.pcount{font-size:.8125rem;color:var(--mid);font-variant-numeric:tabular-nums}
+.changes{display:flex;flex-direction:column;border-top:1px solid var(--line2)}
+.changes:empty{display:none}
+.chg{display:flex;align-items:center;gap:12px;padding:11px 20px;font-size:.8125rem;
+ border-bottom:1px solid var(--line2);min-width:0}
+.chg:last-child{border-bottom:none}
+.chg .w{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+ color:var(--mid)}
+.chg .t{font-weight:600;color:var(--ink)}
+.chg.hide .t{color:var(--red)}
+.chg.name .t{color:var(--amber)}
+.chg .undo{flex:none;font:inherit;font-size:.75rem;font-weight:600;padding:5px 12px;
+ border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+.chg .undo:hover{background:#f1f3f4}
+.chg .undo:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.inspect b{font-weight:600}
+.bx input:focus-visible ~ .mark{outline:3px solid var(--blue);outline-offset:2px}
+/* chosen to stay visible: hollow, with a plain word */
+/* let through: all but gone. The point of letting something through is to
+   see it, so the box stops competing with it -- a hairline is enough to find
+   it again. What changed is written in the list under the page. */
+.bx input:checked ~ .mark{background:transparent;border:1px dotted rgba(32,33,36,.55);
+ box-shadow:none}
+.bx input:checked ~ .mark:hover{border-color:var(--ink)}
+/* a name let through is the one case worth a word of warning, and only once
+   the reviewer has actually chosen it */
+.bx.ident input:checked ~ .mark{border:1px dotted var(--amber)}
+
+.dlayer{position:absolute;inset:0;pointer-events:none}
+.drawn{position:absolute;border:2px solid var(--red);background:rgba(217,48,37,.26);
+ border-radius:2px;pointer-events:auto}
+/* inside the corner: a box drawn at the very top or right edge still has a
+   reachable control */
+.dx{position:absolute;right:2px;top:2px;min-width:22px;height:22px;border-radius:11px;
+ border:2px solid #fff;background:var(--ink);color:#fff;font:inherit;font-size:13px;
+ font-weight:600;line-height:1;cursor:pointer;pointer-events:auto;padding:0 6px;display:flex;
+ align-items:center;justify-content:center;gap:4px;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+.dx:hover{background:var(--red)}
+.dx .dxw{font-size:10px;font-weight:700;letter-spacing:.05em}
+.live{position:absolute;border:2px dashed var(--red);background:rgba(217,48,37,.18);
+ pointer-events:none;border-radius:2px}
+
+.key{display:flex;flex-wrap:wrap;gap:8px 18px;padding:14px 20px;font-size:.75rem;
+ color:var(--mid);border-top:1px solid var(--line2)}
+.key span{display:inline-flex;align-items:center;gap:7px}
+.key i{width:13px;height:13px;border-radius:2px;border:2px solid;flex:none}
+.kA i{border-color:var(--red);background:rgba(217,48,37,.16)}
+.kD i{border-color:var(--ink);background:#fff;border-style:dashed}
+.kN i{border-color:var(--amber);background:#fff;border-style:dashed}
+ul.fl{margin:0;padding:12px 20px 16px 38px;display:flex;flex-direction:column;gap:6px;
+ font-size:.8125rem;color:var(--mid);border-top:1px solid var(--line2)}
+.nogeo{margin:0;padding:14px 20px;font-size:.8125rem;color:var(--soft);
+ border-top:1px solid var(--line2)}
+
+/* ---------- buttons ---------- */
+.btn{font:inherit;font-size:.875rem;font-weight:500;letter-spacing:.01em;padding:9px 16px;
+ border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;
+ display:inline-flex;align-items:center;gap:8px;transition:background .1s,box-shadow .1s}
+.btn:hover{background:#f1f3f4}
+.btn:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;
+ box-shadow:0 1px 2px rgba(60,64,67,.3)}
+.btn-primary:hover{background:var(--blue-dk);border-color:var(--blue-dk)}
+.btn-draw{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:500;
+ box-shadow:0 1px 2px rgba(60,64,67,.25)}
+.btn-draw:hover{background:var(--blue-dk)}
+.btn-draw[aria-pressed="true"]{background:var(--ink);border-color:var(--ink)}
+.btn-draw .pen{font-size:15px;line-height:1}
+
+/* ---------- decision ---------- */
+.act{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:22px 24px;
+ display:flex;flex-direction:column;gap:16px}
+.act h2{margin:0;font-size:.6875rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;
+ color:var(--soft)}
+.act .lead{margin:0;font-size:.875rem;color:var(--mid);max-width:70ch}
+.fields{display:flex;flex-wrap:wrap;gap:14px}
+label.fld{flex:1 1 240px;display:flex;flex-direction:column;gap:6px;font-size:.75rem;
+ font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--soft);min-width:0}
+input[type=text]{font:inherit;font-size:.875rem;font-weight:400;letter-spacing:normal;
+ text-transform:none;color:var(--ink);padding:10px 12px;border:1px solid var(--line);
+ border-radius:6px;background:#fff;width:100%}
+input[type=text]:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
+#dcount{margin:0;font-size:.8125rem;font-weight:500;color:var(--blue-dk);background:var(--blue-sf);
+ padding:9px 12px;border-radius:6px}
+.btns{display:flex;flex-wrap:wrap;gap:10px}
+.caution{margin:0;font-size:.8125rem;color:var(--amber);background:var(--amber-sf);
+ padding:10px 12px;border-radius:6px}
+.note{margin:0;font-size:.8125rem;color:var(--soft)}
+.foot{font-size:.8125rem;color:var(--soft)}
+</style></head><body><div class="wrap">
+
+<div class="top">
+  <p class="back"><a href="{{ base }}">&larr; Back to the dashboard</a></p>
+  <h1>{{ r.project }}</h1>
+  <p class="meta">Arrived {{ r.when }}{% if r.subject %} &middot; {{ r.subject }}{% endif %}</p>
+</div>
+
+{% if msg %}<div class="banner b-ok"><span class="ic">&check;</span><div>{{ msg }}</div></div>{% endif %}
+{% if r.halt %}
+<div class="banner b-stop"><span class="ic">!</span>
+  <div><b>This RFQ was stopped before anything was delivered</b>{{ r.halt }}</div></div>
+{% endif %}
+{% if r.leak %}
+<div class="banner b-warn"><span class="ic">!</span>
+  <div><b>{% if r.delivered %}Already delivered, but a name may have got through{% else %}A name may have got through{% endif %}</b>{{ r.leak }}
+  {% if r.delivered %} Correcting it here runs redaction again and sends a new version
+    to Dropbox alongside the one already there.{% endif %}</div></div>
+{% endif %}
+
+{% if r.findings %}
+<div class="findings">
+  <h2>What needs you</h2>
+  {% for f in r.findings %}
+  <div class="find {{ f.kind }}">
+    <span class="fi"></span>
+    <div class="fw"><b>{{ f.title }}</b>
+      <span>{{ f.detail }}
+        {% if f.pages %}On {{ f.pages|length }} page{{ '' if f.pages|length == 1 else 's' }}:
+          {% for p in f.pages %}{{ p }}{{ ', ' if not loop.last }}{% endfor %}.{% endif %}</span>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if r.can_act %}
+<div class="howto">
+  <h2>What to do</h2>
+  <ol class="steps">
+    <li><span class="n">1</span><div><b>Every red box will be hidden</b> from the factory.
+        Look for anything covered that should not be.</div></li>
+    <li><span class="n">2</span><div><b>Click a box to let it through.</b> It goes hollow and
+        fades away so you can see it, and the change is listed under the page.</div></li>
+    <li><span class="n">3</span><div><b>Missed something?</b> Press <b>Draw a box to hide</b>,
+        then drag across it.</div></li>
+    <li><span class="n">4</span><div><b>Press Apply at the bottom.</b> Nothing changes until you
+        do.</div></li>
+  </ol>
+</div>
+{% endif %}
+
+<form method="post" action="{{ base }}/{{ r.id }}/approve">
+
+{% for p in r.pages if p.critical %}
+<div class="pg">
+  <div class="hd"><b>Page {{ p.n }}</b>
+    <span class="pcount" data-page="{{ p.n }}"></span>
+    <span>{{ p.summary }}</span></div>
+  <div class="bar">
+    <button type="button" class="btn btn-draw dtog" data-page="{{ p.n }}" aria-pressed="false">
+      <span class="pen">&#9998;</span><span class="dtog-t">Draw a box to hide</span></button>
+    <button type="button" class="btn dclr" data-page="{{ p.n }}" hidden>Clear boxes I drew</button>
+    <span class="hint">Turn this on, then drag across anything the factory should not see.
+      Press Esc to cancel while dragging.</span>
+    <span class="inspect idle" data-page="{{ p.n }}" aria-live="polite"
+      >Point at any box to see what it covers.</span>
+  </div>
+  <div class="stage"{% if p.ar %} style="aspect-ratio:{{ p.ar }}"{% endif %}>
+    <img draggable="false" alt="Page {{ p.n }}, with everything that will be hidden marked"
+         src="{{ base }}/{{ r.id }}/img/review/{{ p.n }}.png">
+    {% for b in p.boxes %}
+    <label class="bx{% if b.identity %} ident{% elif b.picture %} pic{% endif %}"
+           style="left:{{ b.l }}%;top:{{ b.t }}%;width:{{ b.w }}%;height:{{ b.h }}%">
+      <input type="checkbox" name="unredact" value="{{ b.id }}">
+      <span class="mark" data-t="{{ b.label }}"></span>
+    </label>
+    {% endfor %}
+    <div class="dlayer" data-page="{{ p.n }}"></div>
+  </div>
+  {% if p.boxes %}
+  <div class="key">
+    <span class="kA"><i></i>the factory will not see this</span>
+    <span class="kD"><i></i>you let it through &mdash; the factory will see it</span>
+  </div>
+  {% else %}
+  <p class="nogeo">No box positions were stored for this run, so existing boxes cannot be clicked
+     here. You can still draw new ones.</p>
+  {% endif %}
+  <div class="changes" data-page="{{ p.n }}"></div>
+  {% if p.flags %}<ul class="fl">{% for f in p.flags %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
+</div>
+{% endfor %}
+
+{% set rest = r.pages | rejectattr('critical') | list %}
+{% if rest %}
+<details class="more">
+  <summary>Show the other {{ rest|length }} page{{ '' if rest|length == 1 else 's' }} where a name can be read</summary>
+  <div class="wrapped">
+  {% for p in rest %}
+  <div class="pg">
+    <div class="hd"><b>Page {{ p.n }}</b>
+      <span class="pcount" data-page="{{ p.n }}"></span>
+      <span>{{ p.summary }}</span></div>
+    <div class="bar">
+      <button type="button" class="btn btn-draw dtog" data-page="{{ p.n }}" aria-pressed="false">
+        <span class="pen">&#9998;</span><span class="dtog-t">Draw a box to hide</span></button>
+      <button type="button" class="btn dclr" data-page="{{ p.n }}" hidden>Clear boxes I drew</button>
+      <span class="inspect idle" data-page="{{ p.n }}" aria-live="polite"
+        >Point at any box to see what it covers.</span>
+    </div>
+    <div class="stage"{% if p.ar %} style="aspect-ratio:{{ p.ar }}"{% endif %}>
+      <img draggable="false" loading="lazy" alt="Page {{ p.n }}"
+           src="{{ base }}/{{ r.id }}/img/review/{{ p.n }}.png">
+      {% for b in p.boxes %}
+      <label class="bx{% if b.identity %} ident{% elif b.picture %} pic{% endif %}"
+             style="left:{{ b.l }}%;top:{{ b.t }}%;width:{{ b.w }}%;height:{{ b.h }}%">
+        <input type="checkbox" name="unredact" value="{{ b.id }}">
+        <span class="mark" data-t="{{ b.label }}"></span>
+      </label>
+      {% endfor %}
+      <div class="dlayer" data-page="{{ p.n }}"></div>
+    </div>
+    <div class="changes" data-page="{{ p.n }}"></div>
+  </div>
+  {% endfor %}
+  </div>
+</details>
+{% endif %}
+
+{% if not r.pages %}
+<div class="pg"><div class="hd"><b>No flagged pages</b>
+  <span>Nothing on this run is waiting on a redaction decision.</span></div></div>
+{% endif %}
+
+{% if r.can_act %}
+<div class="act">
+  <h2>Your decision</h2>
+  <p class="lead">Apply your changes and redaction runs again with them, then the RFQ carries on
+     by itself. Or approve the pages exactly as they are now.</p>
+  <input type="hidden" name="drawn" id="drawn" value="">
+  <p id="dcount" hidden></p>
+  <div class="fields">
+    <label class="fld">Your name
+      <input type="text" name="by" required maxlength="60" placeholder="who is deciding this">
+    </label>
+    <label class="fld">Note (optional)
+      <input type="text" name="note" maxlength="200"
+             placeholder="e.g. that black box is a brass finish tag, not a logo">
+    </label>
+  </div>
+  <div class="btns">
+    <button class="btn btn-primary" type="submit" formaction="{{ base }}/{{ r.id }}/unredact">Apply my changes and continue</button>
+    <button class="btn" type="submit">Approve exactly as it is</button>
+  </div>
+  <p class="caution">A box you let through that is a company or person name turns amber, and
+     the count above says how many. Letting one through sends that name to the factory.</p>
+  <p class="note">Either choice is recorded with your name and the time, and applies only to this
+     RFQ. No other run is affected.</p>
+</div>
+{% endif %}
+
+</form>
+
+<p class="foot">Full review PDF, every proposed redaction outlined:
+   <a href="{{ base }}/{{ r.id }}/pdf/review">open</a> &middot;
+   What the factory would receive: <a href="{{ base }}/{{ r.id }}/pdf/factory">open</a></p>
+
+</div>
+<script src="{{ root }}/static/review.js?v={{ jsv }}" defer></script>
+</body></html>

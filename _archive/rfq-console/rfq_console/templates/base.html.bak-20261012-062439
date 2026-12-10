@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0}'>
+<title>{% block title %}Runs{% endblock %} · Bloom RFQ Automation</title>
+<link rel="icon" href="{{ root }}/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{ root }}/static/app.css">
+<script src="{{ root }}/static/htmx.min.js" defer></script>
+<script src="{{ root }}/static/app.js" defer></script>
+</head>
+<body class="{% block bodyclass %}{% if user %}app{% endif %}{% endblock %}" data-tz-sensitive="{{ '1' if active_nav in ('dashboard', 'activity') else '0' }}">
+{% if user %}
+<div class="shell">
+  <aside class="sidebar" aria-label="Main navigation">
+    <a class="brand" href="{{ root }}/console">{% include "_logo.html" %}<span class="brand-text"><span class="brand-name">Bloom RFQ</span><span class="brand-product">Automation</span></span></a>
+
+    <div class="workspace" title="Workspace">
+      <span class="ws-avatar" aria-hidden="true">BL</span>
+      <span class="ws-text"><span class="ws-name">Bloom Lighting Group</span><span class="ws-sub">RFQ workspace</span></span>
+    </div>
+
+    <nav class="sidenav">
+      <div class="nav-label">Overview</div>
+      <a href="{{ root }}/console" class="nav-item {% if active_nav == 'dashboard' %}active{% endif %}">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        Dashboard
+      </a>
+      <a href="{{ root }}/console/activity" class="nav-item {% if active_nav == 'activity' %}active{% endif %}">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></svg>
+        Daily &amp; weekly
+      </a>
+      <div class="nav-label nav-label-2">Pipeline</div>
+      <a href="{{ root }}/console/runs" class="nav-item {% if active_nav == 'runs' %}active{% endif %}">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+        All runs
+      </a>
+    </nav>
+
+    {% include "_health.html" %}
+
+    <div class="sidebar-foot">
+      <span class="avatar" aria-hidden="true">{{ (user.email or '?')[:1]|upper }}</span>
+      <span class="who">
+        <span class="who-email" title="{{ user.email }}">{{ user.email }}</span>
+        <span class="role role-{{ user.role }}">{{ user.role }}</span>
+      </span>
+      <form method="post" action="{{ root }}/console/logout" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <button type="submit" class="icon-btn" title="Log out" aria-label="Log out">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+        </button>
+      </form>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <span class="crumb-root">Bloom Lighting Group</span><span class="sep" aria-hidden="true">/</span>
+        {% block crumbs %}<span class="crumb-current">{{ {'dashboard': 'Dashboard', 'activity': 'Daily & weekly', 'runs': 'All runs'}.get(active_nav, 'Runs') }}</span>{% endblock %}
+      </nav>
+      <div class="topbar-right">
+        {% if health.mode == 'shadow' %}
+        <span class="mode-pill mode-shadow" title="PIPELINE_MODE=shadow: analyse only, nothing is processed or uploaded"><span class="pulse" aria-hidden="true"></span>Shadow mode · analyse only</span>
+        {% else %}
+        <span class="mode-pill mode-full" title="PIPELINE_MODE=full: processing and delivery on"><span class="pulse" aria-hidden="true"></span>Live · full processing</span>
+        {% endif %}
+      </div>
+    </header>
+{% endif %}
+<main class="{% block mainclass %}container{% endblock %}">
+{% block content %}{% endblock %}
+</main>
+{% if user %}
+  </div>
+</div>
+<div id="drawer" class="drawer" hidden>
+  <div class="drawer-overlay" data-drawer-close></div>
+  <aside class="drawer-panel" role="dialog" aria-modal="true" aria-label="Run details" tabindex="-1">
+    <button type="button" class="drawer-x" data-drawer-close aria-label="Close panel"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    <div id="drawer-body"><div class="drawer-loading">Loading…</div></div>
+  </aside>
+</div>
+{% endif %}
+</body>
+</html>

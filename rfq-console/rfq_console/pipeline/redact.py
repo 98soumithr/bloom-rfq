@@ -9,8 +9,17 @@
   once running (plus a queue allowance). "Unknown job" / "restarted" -> resubmit once.
 * Done: download factory, review, report, result; DELETE ?keep_result=false.
 * Hard fail when pages_in != pages sent, a not_verified flag says "Treat this file as NOT
-  redacted", or `errors` mentions ANTHROPIC_API_KEY. Everything else is delivered: the scorecard
-  and flags are informational (console + alert), never a hold.
+  redacted", `errors` mentions ANTHROPIC_API_KEY, or an over_redaction finding reports a box
+  painted over PICTURE content. A black rectangle where the product should be is not a
+  deliverable factory PDF (SYNDICATE, 16 Oct 2026: the product photo on a generated body-spec
+  page, painted at 4% of the page). The factory SHEET already refuses to ship with a party name
+  in it (combine.leak_check -> redaction_flagged); this is the same gate for the PDF.
+* The rest of the scorecard and flags stay informational, and `leak` deliberately so: measured
+  across all 49 stored runs there are 861 leak findings in 48 of them, they carry only
+  severity/page/detail/where with no confidence or entity id to filter by, and most name ordinary
+  words rather than parties ("vendor_rep: FEDERAL", "design_firm: FLOOR", "client_hotel_owner:
+  chicago", "Kelvin"). Gating on them would stop ~98% of runs. Raising their precision is the
+  prerequisite for gating, not a toggle here.
 """
 from __future__ import annotations
 
@@ -36,7 +45,13 @@ from .project_name import dropbox_safe
 
 PROGRESS = "redact"
 NOT_REDACTED = "treat this file as not redacted"
-KEEP_ENTITY_TYPES = {"material_supplier"}  # the redactor keeps these on the page, so do we
+# 27 Oct 2026: empty on purpose. This used to hold "material_supplier",
+# matching a redactor policy that kept supplier names on the page. That policy
+# was reversed on 17 Oct (policy.py: "the factory never needs a supplier name
+# to source a part") but this was not, so supplier names were being stripped
+# from the factory PDF and left in the factory SHEET beside it. Anything the
+# redactor removes from the page is now also scrubbed from the sheet.
+KEEP_ENTITY_TYPES: set[str] = set()
 
 
 def _upload_name(i: int, name: str) -> str:
@@ -103,7 +118,7 @@ def generate_body_docs(ctx: RunContext) -> list[dict]:
 
     ref_jpgs = [j for j in (jpg(p) for p in assign["reference"]) if j]
     for i, fields in enumerate(items, 1):
-        folder = dropbox_safe(folder_name_for(fields, i), f"ITEM {i}")
+        folder = dropbox_safe(folder_name_for(fields, i, used), f"ITEM {i}")
         n = 2
         base = folder
         while folder.upper() in used:
@@ -253,7 +268,8 @@ def assign_body_photos(ctx: RunContext, files: list, items: list[dict]) -> dict:
     1. A file name that carries the item code.
     2. A vision check of every candidate image (labelled photos and other reasonable inline images)
        against the item names. A match goes to that item; an image the check says shows none of the
-       items (logo, signature, banner) is left out for good.
+       items is dropped only when classify did not label it a photo (logo, signature, banner);
+       a labelled photo the check rejects becomes a REFERENCE instead of vanishing.
     3. Only when the vision check could not run: labelled photos go to the only item, or in email order
        when the counts are equal, or else become REFERENCE photos in every item folder. Unlabelled images
        are not used without the vision check.
@@ -309,8 +325,14 @@ def assign_body_photos(ctx: RunContext, files: list, items: list[dict]) -> dict:
                         f"{items[v['item']].get('name')!r} by vision ({v['confidence']:.2f})", stage="redact")
             elif v and v["item"] < 0:
                 if p["id"] in labelled_ids:
+                    # 16 Oct 2026 (SYNDICATE MULTI FAMILY): classify already strips logos and
+                    # signature strips, so a LABELLED photo the vision check rejects is the
+                    # ambiguous case, not junk. Park it as a REFERENCE; dropping it is how
+                    # Lobby Pendants shipped with no picture.
+                    reference.append(p)
                     ctx.log(f"Image {p['name']!r} was labelled a photo but the vision check says it shows none "
-                            f"of the items ({v['what'] or 'no description'}); not used", stage="redact", level="warn")
+                            f"of the items ({v['what'] or 'no description'}); kept as a REFERENCE photo",
+                            stage="redact", level="warn")
             else:
                 # Labelled or not, an image the check could not place becomes a
                 # REFERENCE rather than vanishing: silent loss is what cost
@@ -320,6 +342,20 @@ def assign_body_photos(ctx: RunContext, files: list, items: list[dict]) -> dict:
                     ctx.log(f"Image {p['name']!r} could not be placed by OCR or vision; "
                             f"copied into every item folder as REFERENCE",
                             stage="redact", level="warn")
+        # 16 Oct 2026 (SYNDICATE MULTI FAMILY): one photo left over and exactly one item
+        # without a picture means the leftover belongs to it. The no-vision path below has
+        # always done this ("by email order"); it never ran when the vision check worked.
+        # Deliberately narrow: two or more of either and we do not guess.
+        spare = [p for p in reference if p["id"] in labelled_ids]
+        empty = [i for i, ps in enumerate(per_item) if not ps]
+        if len(spare) == 1 and len(empty) == 1:
+            p, i = spare[0], empty[0]
+            per_item[i].append(p)
+            method[p["id"]] = "elimination"
+            reference = [r for r in reference if r["id"] != p["id"]]
+            ctx.log(f"Image {p['name']!r} is the only photo left and "
+                    f"{items[i].get('name')!r} is the only item without one; matched by elimination",
+                    stage="redact")
         return {"items": per_item, "reference": reference, "method": method,
                 "vision": True, "spec_ids": spec_ids}
     ctx.log("The vision check for email images could not run; only images labelled 'photo' are used",
@@ -388,8 +424,69 @@ def failure_for(error: str, job_id: str) -> StageFailure:
                         suggestion="Open the redaction service logs for the traceback, then 'Rerun from failed stage'.")
 
 
-def evaluate(result: dict, expected_pages: int, fatal_unverified: bool) -> tuple[StageFailure | None, list[str]]:
-    """The three hard-fail rules. Returns (failure or None, rules downgraded to informational)."""
+# An over-redaction finding the service raises against its OWN output when a
+# box landed on picture rather than text. Precise enough to gate on; see the
+# module docstring for the measurement, and for why `leak` is not.
+PICTURE_BOX = re.compile(r"a \d+% box over picture content", re.I)
+
+# 26 Oct 2026: a reviewer may clear the picture-box rule for ONE run from the
+# review page. Written there, read here, never global -- every other run still
+# meets the full guard.
+APPROVAL = "review/redaction_approval.json"
+SUPPRESS = "review/redaction_suppress.json"
+ADDITIONS = "review/redaction_add.json"
+
+
+def read_additions(ctx) -> list[dict]:
+    """Regions a reviewer drew by hand, to be painted on the next submission."""
+    try:
+        p = Path(ctx.run_dir) / ADDITIONS
+        if not p.exists():
+            return []
+        d = json.loads(p.read_text(encoding="utf-8"))
+        rows = d.get("regions") if isinstance(d, dict) else d
+        return [r for r in (rows or []) if isinstance(r, dict) and "page" in r]
+    except (OSError, ValueError):
+        return []
+
+
+def read_suppress(ctx) -> list[dict]:
+    """Regions a reviewer marked "do not redact", for the next submission.
+
+    Each is {"page": int, "x0","y0","x1","y1": 0-1}. Returned empty on any
+    problem: losing a suppression leaves a box painted, which is the safe
+    direction to fail in.
+    """
+    try:
+        p = Path(ctx.run_dir) / SUPPRESS
+        if not p.exists():
+            return []
+        d = json.loads(p.read_text(encoding="utf-8"))
+        rows = d.get("regions") if isinstance(d, dict) else d
+        return [r for r in (rows or []) if isinstance(r, dict) and "page" in r]
+    except (OSError, ValueError):
+        return []
+
+
+def read_approval(ctx) -> dict | None:
+    """The human decision to ship this run's factory PDF despite a picture box.
+
+    Returns {"by", "at", "note", "pages"} or None. A malformed or missing file
+    is treated as no approval: the guard stays on when in doubt.
+    """
+    try:
+        p = Path(ctx.run_dir) / APPROVAL
+        if not p.exists():
+            return None
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) and d.get("approved") else None
+    except (OSError, ValueError):
+        return None
+
+
+def evaluate(result: dict, expected_pages: int, fatal_unverified: bool,
+             fatal_picture: bool = True) -> tuple[StageFailure | None, list[str]]:
+    """The four hard-fail rules. Returns (failure or None, rules downgraded to informational)."""
     downgraded: list[str] = []
     pages_in = result.get("pages_in")
     if pages_in != expected_pages:
@@ -418,6 +515,29 @@ def evaluate(result: dict, expected_pages: int, fatal_unverified: bool) -> tuple
                        "then 'Rerun from failed stage' to redact again."), downgraded
     if problems:
         downgraded = [f"Hard-fail rule downgraded by REDACTOR_UNVERIFIED_IS_FATAL=false: {p}" for p in problems]
+
+    pictures = [f for f in result.get("flags") or []
+                if f.get("severity") == "over_redaction"
+                and PICTURE_BOX.search(str(f.get("detail", "")))]
+    if pictures:
+        bits = []
+        for f in pictures[:4]:
+            where = f.get("where") or f"page {f.get('page')}"
+            bits.append(f"{where} — {f.get('detail')}")
+        detail = "; ".join(bits)
+        if fatal_picture:
+            return StageFailure(
+                "redaction_flagged",
+                f"Redaction painted over picture content in {len(pictures)} place(s), so the factory PDF "
+                f"would show a black rectangle where the product is: {detail}. Nothing was delivered.",
+                tried=["Ran the redaction job to completion",
+                       "Checked the service's own over-redaction findings against the output"],
+                suggestion="Open the review PDF at the page(s) named. A product photo, a material swatch or "
+                           "a finish sample is not an identity and must not be painted — correct the "
+                           "detector, then 'Rerun from failed stage'. To ship this run as it is, set "
+                           "REDACTOR_OVERREDACTION_IS_FATAL=false and rerun."), downgraded
+        downgraded = downgraded + [
+            f"Hard-fail rule downgraded by REDACTOR_OVERREDACTION_IS_FATAL=false: {detail}"]
     return None, downgraded
 
 
@@ -463,8 +583,15 @@ def run(ctx: RunContext) -> dict:
             while True:
                 if not job.get("job_id") or job.get("status") in ("rejected", "failed"):
                     restarts = job.get("restarts", 0)
+                    _suppress = read_suppress(ctx)
+                    _additions = read_additions(ctx)
+                    if _suppress or _additions:
+                        ctx.log("Resubmitting with a reviewer's changes: %d box(es) to leave alone, "
+                                "%d box(es) to add" % (len(_suppress), len(_additions)),
+                                stage="redact", level="warn")
                     resp = rc.submit([(d["upload_name"], ctx.run_dir / d["path"]) for d in readable], project,
-                                     safe_mode=safe_mode)
+                                     safe_mode=safe_mode, suppress=_suppress or None,
+                                     add=_additions or None)
                     job.clear()
                     job.update(job_id=resp["job_id"], status="submitted", submitted_at=time.time(),
                                restarts=restarts, accepted=resp.get("files"), safe_mode=safe_mode)
@@ -519,6 +646,17 @@ def run(ctx: RunContext) -> dict:
                                   "result": "result.json"}[which]
                 size = rc.download(job["job_id"], which, dest)
                 files[which] = {"path": ctx.rel(dest), "bytes": size}
+            # 26 Oct 2026: the geometry of every box that shipped, so the review
+            # page can draw them over the page image. Best effort: a job from
+            # before the service emitted it simply has none, and a missing
+            # debug artefact must never fail a run.
+            try:
+                _fb = out_dir / "final_boxes.json"
+                _n = rc.download(job["job_id"], "final_boxes", _fb)
+                files["final_boxes"] = {"path": ctx.rel(_fb), "bytes": _n}
+            except Exception as _exc:
+                ctx.log("final_boxes.json not available for this job (%s)" % type(_exc).__name__,
+                        stage="redact")
             if files["factory"]["bytes"] == 0:
                 raise StageFailure("configuration", f"Redaction job {job['job_id']} returned an empty factory PDF.")
             keep = {k: final.get(k) for k in ("pages_in", "pages_out", "pages_dropped", "boxes", "entities", "flags",
@@ -535,13 +673,47 @@ def run(ctx: RunContext) -> dict:
             ctx.log(f"Redaction job {job['job_id']} already downloaded — reused", stage="redact")
 
     result = job["result"]
-    failure, downgraded = evaluate(result, expected, s.redactor_unverified_is_fatal)
+    # 26 Oct 2026: a reviewer who has looked at the flagged pages may clear the
+    # picture-box rule for THIS run. Nothing else about the guard changes, and
+    # the approval is recorded in the run's own event log below.
+    _approval = read_approval(ctx)
+    _fatal_picture = s.redactor_overredaction_is_fatal and not _approval
+    failure, downgraded = evaluate(result, expected, s.redactor_unverified_is_fatal,
+                                   _fatal_picture)
+    if _approval:
+        downgraded = downgraded + [
+            "Picture-box rule cleared for this run by %s at %s%s" % (
+                _approval.get("by") or "a reviewer",
+                _approval.get("at") or "an unrecorded time",
+                (" - " + _approval["note"]) if _approval.get("note") else "")]
     if failure:
         job["status"] = "rejected"  # a rerun resubmits instead of re-reading this result
         ctx.save_progress(PROGRESS, prog)
         raise failure
     for note in downgraded:
         ctx.log(note, stage="redact", level="warn")
+
+    # 27 Oct 2026: a leak that names a real company does not stop the run --
+    # gating on leak flags would halt ~98% of RFQs, because most are the
+    # redactor's own bad guesses. It is recorded here instead, and the console
+    # lists the run for review with the pages named. Measured: this fires on
+    # 1 run in 7, against needs_review which fires on 7 of 7.
+    try:
+        from ..leakcheck import strong_leaks, leaked_pages, describe
+        _leaks = strong_leaks(result, project)
+        _lr = ctx.run_dir / "review" / "leak_review.json"
+        if _leaks:
+            _lr.parent.mkdir(parents=True, exist_ok=True)
+            _lr.write_text(json.dumps(
+                {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "leaks": _leaks,
+                 "pages": leaked_pages(_leaks), "summary": describe(_leaks)},
+                indent=2), encoding="utf-8")
+            ctx.log("Flagged for review - " + describe(_leaks),
+                    stage="redact", level="warn")
+        elif _lr.exists():
+            _lr.unlink()            # a rerun that fixed it clears the flag
+    except Exception as _exc:       # never fail a run over the review flag
+        ctx.log("leak review check skipped (%s)" % type(_exc).__name__, stage="redact")
     pmap = page_map(readable)
     entities = [e for e in result.get("entities") or [] if isinstance(e, dict)]
     review_notes = []

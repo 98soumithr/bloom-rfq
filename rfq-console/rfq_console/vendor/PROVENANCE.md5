@@ -2,10 +2,13 @@
 #   /home/claude/server_code/extraction_rev2/ (src/bloom_rfq/ and templates/), pulled 27 Sep 2026.
 # md5 values match the live manifest in EXTRACTION_ANALYSIS.md section 0. Do not edit these files;
 # tests/test_vendor.py fails if any byte changes. Re-vendor by copying again and regenerating this file.
+# contract.py / workbook.py / review.py and the template were updated 31 Oct 2026 (patch 85)
+# to match Bloom_Factory_Cost_Sheet_BLANK.xlsx - the 25-column A:Y factory sheet.
+# rules.py updated 31 Oct 2026 (patch 87): DIMMABLE / UL-ETL / cUL-cETL extraction.
 889514b52ce10585d440e36e37a36fba  bloom_rfq/__init__.py
 129229ac687e7f6ab52b5ab46dd03c04  bloom_rfq/assets.py
 8f98ac3d11874393e714df60a907fdba  bloom_rfq/cli.py
-6e88cefa40291c67becea9525f327567  bloom_rfq/contract.py
+c26bc93e04ec5614254845b3ecb916a5  bloom_rfq/contract.py
 cae53e5b7f1da49b6fc5397b45f47e6d  bloom_rfq/dimension_geometry.py
 9b1ea1b402388500c3a82aa1719e6b2b  bloom_rfq/drawing_fields.py
 dece026fc0b8f8373f9d3d68dd7782b3  bloom_rfq/models/base.py
@@ -16,10 +19,10 @@ dece026fc0b8f8373f9d3d68dd7782b3  bloom_rfq/models/base.py
 93b3866f42bdb905a5e5427a866f098a  bloom_rfq/pdf_ingest.py
 f928e1425aded527ae952041caac79c6  bloom_rfq/pipeline.py
 dd7c7e09f0b0cf64d8bc849d7be56ae4  bloom_rfq/project_name.py
-48e48fa34a83412d93faa68a451825ee  bloom_rfq/review.py
+1e37ec8f102562656479c1d63fdad4f8  bloom_rfq/review.py
 93d5b918ea31cd1803469c17143bcd25  bloom_rfq/roster.py
-e53d0ec3c39b782ed265ea82a023b6b3  bloom_rfq/rules.py
+ce6f847e92c4c6527a00a76e423eeecd  bloom_rfq/rules.py
 7a55fb1b2caf9f1135a19a573fa20c38  bloom_rfq/schema.py
 64fad44cf17516298b49176cd42d7052  bloom_rfq/validate.py
-18bddede82fcc17a6c6ddb037c6f434f  bloom_rfq/workbook.py
-575ac31fc5106368d6ada014cd9c5019  templates/Larger_line item sheet for factory that bloom made.xlsx
+d6c95f70d7897923431ab0f5f275ce60  bloom_rfq/workbook.py
+a8952022fcfd99f860e673a8315fc991  templates/Larger_line item sheet for factory that bloom made.xlsx

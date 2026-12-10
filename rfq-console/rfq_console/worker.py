@@ -69,26 +69,57 @@ class Worker:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self.current_run: str | None = None
+        self._threads: list[threading.Thread] = []
+        self._running: set[str] = set()
+        self._running_lock = threading.Lock()
 
     # ------------------------------------------------------------ lifecycle
+    @property
+    def current_run(self) -> str | None:
+        """The first run in flight. Kept for the health endpoint and the console,
+        which were written when only one run could be in flight at a time."""
+        with self._running_lock:
+            return next(iter(sorted(self._running)), None)
+
+    @current_run.setter
+    def current_run(self, value) -> None:
+        # Older code assigns a run id then None. Treated as add / clear-this-one.
+        with self._running_lock:
+            if value is None:
+                self._running.clear()
+            else:
+                self._running.add(value)
+
+    @property
+    def running_runs(self) -> list[str]:
+        with self._running_lock:
+            return sorted(self._running)
+
     def start(self) -> None:
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._loop, name="rfq-worker", daemon=True)
-            self._thread.start()
+        if self._threads:
+            return
+        n = max(1, int(getattr(self.settings, "worker_threads", 1) or 1))
+        for i in range(n):
+            t = threading.Thread(target=self._loop, name=f"rfq-worker-{i + 1}", daemon=True)
+            t.start()
+            self._threads.append(t)
+        self._thread = self._threads[0]  # some callers still look at this
+        log.info("worker started with %d thread(s)", n)
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()
         self._wake.set()
-        if self._thread:
-            self._thread.join(timeout)
+        for t in self._threads or ([self._thread] if self._thread else []):
+            if t:
+                t.join(timeout)
 
     def wake(self) -> None:
         self._wake.set()
 
     @property
     def alive(self) -> bool:
-        return bool(self._thread and self._thread.is_alive())
+        return any(t.is_alive() for t in self._threads) if self._threads else bool(
+            self._thread and self._thread.is_alive())
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -120,7 +151,8 @@ class Worker:
         run_id = self.claim_next()
         if not run_id:
             return False
-        self.current_run = run_id
+        with self._running_lock:
+            self._running.add(run_id)
         try:
             self.run_pipeline(run_id)
         except Exception as exc:  # a bug outside stage handling must not leave the run 'running'
@@ -130,7 +162,8 @@ class Worker:
                 stage = run["stage"] or "unpack"
                 self.handle_failure(RunContext(self.settings, self.db, run_id), stage, categorize_exception(stage, exc))
         finally:
-            self.current_run = None
+            with self._running_lock:
+                self._running.discard(run_id)
         return True
 
     def drain(self, max_runs: int = 1000) -> int:
@@ -144,7 +177,9 @@ class Worker:
     def run_pipeline(self, run_id: str) -> None:
         db, s = self.db, self.settings
         run = db.get_run(run_id)
-        ctx = RunContext(s, db, run_id, safe_mode=bool(run["safe_mode"]), budget_multiplier=run["budget_multiplier"])
+        ctx = RunContext(s, db, run_id, safe_mode=bool(run["safe_mode"]),
+                         budget_multiplier=run["budget_multiplier"],
+                         shadow=bool(run["shadow"] if "shadow" in run.keys() else 0))
         rows = db.stage_rows(run_id)
         start = 0
         for i, st in enumerate(STAGES):
@@ -318,23 +353,62 @@ class Worker:
 
 
 # ---------------------------------------------------------------- recovery & actions
+MAX_AUTO_RESUMES = 2
+RESUMED_MSG = "Resumed automatically after a restart"
+
+
+def _auto_resumes(db: Database, run_id: str) -> int:
+    """How many times this run has already been picked back up.
+
+    Counted from the event log rather than held in memory, so it survives the
+    very restarts it is meant to guard against.
+    """
+    row = db.one("SELECT COUNT(*) AS c FROM events WHERE run_id = ? AND message LIKE ?",
+                 (run_id, RESUMED_MSG + "%"))
+    return int((row or {"c": 0})["c"])
+
+
 def recover_on_startup(settings: Settings, db: Database) -> list[str]:
-    """Runs left 'running' by a crash/restart are failed (rerunnable) and alerted."""
+    """Pick up runs left 'running' by a crash or restart.
+
+    Returns the ids that ended up failed; resumed ones continue on their own.
+    """
     rows = db.all("SELECT id, stage FROM runs WHERE status = 'running'")
     w = Worker(settings, db)
-    out = []
+    failed = []
     for r in rows:
-        f = StageFailure("service_restarted",
-                         f"The rfq-console service restarted while this run was in the {r['stage'] or 'first'} stage.",
-                         tried=[])
         stage = r["stage"] or "unpack"
+        seen = _auto_resumes(db, r["id"])
+        if seen < MAX_AUTO_RESUMES:
+            # park it in a rerunnable state, quietly, then continue where it stopped
+            db.set_stage(r["id"], stage, "failed", finished=True,
+                         summary="service restarted during job")
+            db.update_run(r["id"], status="failed", failed_stage=stage)
+            try:
+                resumed = rerun_from_failed(settings, db, r["id"])
+                db.add_event(r["id"],
+                             f"{RESUMED_MSG} - continuing from the '{resumed}' stage "
+                             f"(attempt {seen + 1} of {MAX_AUTO_RESUMES})",
+                             stage=resumed)
+                continue
+            except ActionError as exc:
+                db.add_event(r["id"], f"Could not resume after the restart: {exc}",
+                             stage=stage, level="warn")
+
+        cause = (f"The rfq-console service restarted while this run was in the "
+                 f"{r['stage'] or 'first'} stage.")
+        if seen >= MAX_AUTO_RESUMES:
+            cause += (f" It was already picked back up {seen} time(s), so it has been left "
+                      f"alone rather than restarted again.")
+        f = StageFailure("service_restarted", cause, tried=[])
         db.set_stage(r["id"], stage, "failed", finished=True, summary="service restarted during job")
         db.update_run(r["id"], failure=dumps(f.to_dict(stage)), failed_stage=stage,
                       reason=f"{CATEGORIES['service_restarted']}: {f.cause}")
-        db.add_event(r["id"], "Service restarted during job — marked failed (rerunnable)", stage=stage, level="error")
+        db.add_event(r["id"], "Service restarted during job - marked failed (rerunnable)",
+                     stage=stage, level="error")
         w.finalize(RunContext(settings, db, r["id"]), "failed")
-        out.append(r["id"])
-    return out
+        failed.append(r["id"])
+    return failed
 
 
 RERUNNABLE = ("done", "done_review", "skipped", "failed", "waiting_disk", "waiting_service", "awaiting_delivery")

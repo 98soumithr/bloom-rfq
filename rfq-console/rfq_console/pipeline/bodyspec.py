@@ -12,7 +12,7 @@ import re
 from pathlib import Path, PurePosixPath
 
 from .body import DIM_RE, FINISH_RE, NOUN_RE
-from .items import normalize_code
+from .items import normalize_code, printed_code
 
 # "Key: value" labels in body blocks -> factory sheet field keys.
 KEY_MAP = {
@@ -62,6 +62,14 @@ def item_fields(f: dict, index: int) -> dict:
         fields = parse_block(text)
     if not fields.get("description") and not fields.get("name"):
         fields["description"] = text[:300]
+    # The Laureate (4 Dec 2026): a coded body fixture (coded_schedule_fixtures) carries
+    # dimensions/finish/material/shade/notes at the TOP LEVEL of f, not in f["fields"].
+    # Seed them here so the real captured values are used instead of being re-derived
+    # (badly) from the description text below -- that is what truncated "28\" H x 16\" W
+    # ..." down to just "28\"" on The Laureate sheet.
+    for _k in ("dimensions", "finish", "material", "shade", "lamping", "mounting", "notes"):
+        if not fields.get(_k) and f.get(_k):
+            fields[_k] = f.get(_k)
     if not fields.get("dimensions") and f.get("dimensions") is not False:
         dims = [m.group(0) for m in re.finditer(r"\d+(?:\.\d+)?\s*(?:\"|”|''|'|’|in\b|inch(?:es)?\b|mm\b|cm\b|ft\b)?"
                                                  r"\s*(?:dia\.?|diameter|oah|x|×|w|h|d)\b[^,;()]*", text, re.I)]
@@ -77,7 +85,7 @@ def item_fields(f: dict, index: int) -> dict:
     if not code:
         m = CODE_IN_TEXT.search(text.upper())
         code = m.group(1) if m else None
-    fields["code"] = normalize_code(code) if code else None
+    fields["code"] = printed_code(code) if code else None
     noun = (f.get("noun") or "").strip()
     if not fields.get("fixture_type"):
         n = NOUN_RE.search(fields.get("name") or fields.get("description") or text)
@@ -89,6 +97,8 @@ def item_fields(f: dict, index: int) -> dict:
         base = fields["fixture_type"]
         fields["fixture_type"] = f"lampshade (for {base})" if base and base != "fixture" else "lampshade"
     qty = f.get("qty")
+    if qty is None:
+        qty = f.get("quantity")   # The Laureate (3 Dec 2026): coded body fixtures use the "quantity" key
     if qty is None and fields.get("quantity"):
         m = re.search(r"\d{1,6}", str(fields["quantity"]))
         qty = int(m.group(0)) if m else None
@@ -115,21 +125,35 @@ def is_shade_only(name: str, text: str = "") -> bool:
     return head.endswith(("shade", "shades")) and " with " not in f" {head} "
 
 
-def folder_name_for(fields: dict, index: int) -> str:
-    """<CODE>/ folder for a body item: its code, else a short name such as FLOOR-LAMP-SHADE.
+def folder_name_for(fields: dict, index: int, used=None) -> str:
+    """<CODE>/ folder for a body item: its printed code, else UNSPEC-NNN.
 
-    Decision 3 Oct 2026: no long, cut-off descriptions as folder names. Without a code the folder is
-    the first few words of the item name (before any bracket or punctuation), upper case, hyphenated.
+    Decision 13 Oct 2026, replacing the 3 Oct one: a subfolder is the item code, and
+    only when no code was printed do we name it ourselves -- as a plain serial series,
+    never from the description.
+
+    The old fallback took the first four words of the item name. That name is prose the
+    reader rewrites on every run, so the folder moved with it (BL686: the same pendant
+    was SMALL on one run and MEDIUM on the next, and a factory quotes off that folder
+    name), and two items whose first four words agreed collided into one.
+
+    `used` is the set of folder names already taken in this run, so the series stays
+    clear of them -- including UNSPEC rows the extraction engine assigned.
+
+    The 4 Oct lampshade rule, which forced SHADE into the folder name so nobody read
+    FLOOR-LAMP as the whole lamp, is gone with the prose. That fact now lives only where
+    a specification belongs: fixture_type and description on the factory sheet.
     """
-    if fields.get("code"):
-        return fields["code"]
-    head = re.split(r"[(;,:/]", fields.get("name") or "")[0]
-    words = [w.upper() for w in re.findall(r"[A-Za-z0-9]+", head)[:4]]
-    # 4 Oct 2026: Claude sometimes names a shade-only item "Floor lamp (shade only, ...)"; the folder must still
-    # say SHADE so nobody reads FLOOR-LAMP as the whole lamp.
-    if str(fields.get("fixture_type") or "").startswith("lampshade") and not any("SHADE" in w for w in words):
-        words = words[:3] + ["SHADE"]
-    return "-".join(words) or f"ITEM-{index}"
+    code = str(fields.get("code") or "").strip()
+    if code:
+        return code
+    taken = {str(u).upper() for u in (used or ())}
+    n = index if isinstance(index, int) and index > 0 else 1
+    while True:
+        name = f"UNSPEC-{n:03d}"
+        if name not in taken:
+            return name
+        n += 1
 
 
 def photo_belongs(photo_name: str, fields: dict, n_items: int) -> bool:

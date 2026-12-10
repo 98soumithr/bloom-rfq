@@ -1,0 +1,47 @@
+{
+  "version": "3.0",
+  "fill": "black",
+  "remove_entity_types": [
+    "design_firm",
+    "procurement_agent",
+    "manufacturer",
+    "vendor_rep",
+    "person",
+    "client_hotel_owner",
+    "bloom",
+    "lighting_consultant",
+    "competitor_factory"
+  ],
+  "remove_patterns": [
+    "email",
+    "url",
+    "phone",
+    "postal_address",
+    "price"
+  ],
+  "page_actions": {
+    "spec_sheet": "redact",
+    "drawing": "redact",
+    "schedule": "redact",
+    "procurement_form": "redact",
+    "cover": "redact",
+    "blank": "redact",
+    "non_lighting": "redact",
+    "manufacturer_cutsheet": "redact",
+    "preamble_terms": "redact",
+    "bloom_commercial": "drop"
+  },
+  "spec_references": {
+    "finish_reference": "keep",
+    "catalog_model_number": "keep",
+    "technical_standard": "keep",
+    "job_code_with_firm_initials": "remove"
+  },
+  "uncertain_action": "remove_and_flag",
+  "size_cap_mb": 7.0,
+  "oversize_action": "emit_and_flag",
+  "render_dpi": 300,
+  "vision_dpi": 150,
+  "max_correction_rounds": 2,
+  "retain_job_hours": 120
+}

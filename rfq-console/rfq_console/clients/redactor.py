@@ -14,6 +14,7 @@ No auth on the router. Uploads are streamed from disk; downloads are streamed to
 """
 from __future__ import annotations
 
+import json
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -56,11 +57,21 @@ class RedactorClient:
         except (httpx.HTTPError, ValueError) as exc:
             return {"ok": False, "error": type(exc).__name__}
 
-    def submit(self, files: list[tuple[str, Path]], project: str, *, safe_mode: bool = False) -> dict:
-        """One job for all files. `files` = [(upload name, local path)], names already unique and safe."""
+    def submit(self, files: list[tuple[str, Path]], project: str, *, safe_mode: bool = False,
+               suppress: list[dict] | None = None, add: list[dict] | None = None) -> dict:
+        """One job for all files. `files` = [(upload name, local path)], names already unique and safe.
+
+        `suppress` carries regions a reviewer marked "do not redact", each
+        {"page": int, "x0","y0","x1","y1": 0-1}. Sent as a form field like
+        safe_mode, so a server that does not know it simply ignores it.
+        """
         data = {"project_name": project}
         if safe_mode:
             data["safe_mode"] = "true"  # optional; ignored by servers that do not know it
+        if suppress:
+            data["suppress"] = json.dumps(suppress)
+        if add:
+            data["add"] = json.dumps(add)
         try:
             with ExitStack() as stack:
                 parts = [("files", (name, stack.enter_context(path.open("rb")), "application/pdf"))

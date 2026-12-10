@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, api, auth, console
+from . import __version__, api, auth, console, simple
 from .config import Settings
 from .db import Database
 from .health import HealthMonitor
@@ -87,6 +87,9 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
     app.mount(f"{settings.root_path}/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(api.build_router(state))
     app.include_router(console.build_router(state))
+    # 18 Oct 2026: the secret-link status page. Status only, no auth, no
+    # downloads, no POST -- see simple.py's docstring.
+    app.include_router(simple.build_router(state))
     return app
 
 

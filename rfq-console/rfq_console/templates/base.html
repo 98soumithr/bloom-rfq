@@ -36,6 +36,10 @@
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
         All runs
       </a>
+      <a href="{{ root }}/console/issues" class="nav-item {% if active_nav == 'issues' %}active{% endif %}">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+        Problems{% if issue_live %} <span class="nav-count">{{ issue_live }}</span>{% endif %}
+      </a>
     </nav>
 
     {% include "_health.html" %}
@@ -59,7 +63,7 @@
     <header class="topbar">
       <nav class="crumbs" aria-label="Breadcrumb">
         <span class="crumb-root">Bloom Lighting Group</span><span class="sep" aria-hidden="true">/</span>
-        {% block crumbs %}<span class="crumb-current">{{ {'dashboard': 'Dashboard', 'activity': 'Daily & weekly', 'runs': 'All runs'}.get(active_nav, 'Runs') }}</span>{% endblock %}
+        {% block crumbs %}<span class="crumb-current">{{ {'dashboard': 'Dashboard', 'activity': 'Daily & weekly', 'runs': 'All runs', 'issues': 'Problems'}.get(active_nav, 'Runs') }}</span>{% endblock %}
       </nav>
       <div class="topbar-right">
         {% if health.mode == 'shadow' %}

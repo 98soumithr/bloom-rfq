@@ -1,0 +1,86 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="{{ root }}/static/favicon.svg" type="image/svg+xml">
+<style>
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;
+ src:url("{{ root }}/static/fonts/inter-latin-wght-normal.woff2") format("woff2")}
+:root{--page:#f8f9fa;--card:#fff;--ink:#202124;--mid:#5f6368;--soft:#80868b;--line:#dadce0;
+ --line2:#eceff1;--blue:#1a73e8;--blue-dk:#1557b0;--blue-sf:#e8f0fe;--red:#d93025;
+ --red-sf:#fce8e6;--green:#188038;--green-sf:#e6f4ea;--amber:#b06000;--amber-sf:#fef7e0;
+ --f:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+ color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font-family:var(--f);font-size:14px;
+ line-height:1.5;-webkit-font-smoothing:antialiased;
+ padding:32px max(16px,env(safe-area-inset-right,0)) 72px max(16px,env(safe-area-inset-left,0))}
+.wrap{max-width:1060px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+h1{margin:6px 0 2px;font-size:1.625rem;font-weight:500;letter-spacing:-.01em}
+p.sub{margin:0;font-size:.8125rem;color:var(--mid)}
+.back{margin:0;font-size:.8125rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px}
+.pad{padding:22px 24px}
+h2{margin:0 0 12px;font-size:.6875rem;font-weight:600;letter-spacing:.08em;
+ text-transform:uppercase;color:var(--soft)}
+.btn{font:inherit;font-size:.875rem;font-weight:500;padding:9px 16px;border-radius:6px;
+ border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;
+ display:inline-flex;align-items:center;gap:8px}
+.btn:hover{background:#f1f3f4}
+.btn:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;
+ box-shadow:0 1px 2px rgba(60,64,67,.3)}
+.btn-primary:hover{background:var(--blue-dk);border-color:var(--blue-dk)}
+.btn-draw{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn-draw:hover{background:var(--blue-dk)}
+.btn-draw[aria-pressed="true"]{background:var(--ink);border-color:var(--ink)}
+.banner{display:flex;gap:12px;border-radius:8px;padding:14px 16px;font-size:.875rem}
+.banner .ic{flex:none;width:18px;height:18px;border-radius:50%;font-weight:700;font-size:12px;
+ line-height:18px;text-align:center;color:#fff}
+.b-ok{background:var(--green-sf);color:#0d652d}.b-ok .ic{background:var(--green)}
+.b-warn{background:var(--amber-sf);color:#6b3b00}.b-warn .ic{background:var(--amber)}
+</style>
+<title>Redact a file</title></head><body><div class="wrap">
+
+<div>
+  <p class="back"><a href="{{ base }}">&larr; Runs needing review</a></p>
+  <h1>Redact a file</h1>
+  <p class="sub">Upload a PDF, draw over anything that should not be seen, download the
+     result. This is separate from the RFQ pipeline &mdash; nothing here is sent to Dropbox.</p>
+</div>
+
+{% if msg %}<div class="banner b-ok"><span class="ic">&check;</span><div>{{ msg }}</div></div>{% endif %}
+{% if err %}<div class="banner b-warn"><span class="ic">!</span><div>{{ err }}</div></div>{% endif %}
+
+<div class="card pad">
+  <h2>Upload</h2>
+  <form method="post" action="{{ base }}/tools/upload" enctype="multipart/form-data"
+        style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+    <input type="file" name="pdf" accept="application/pdf,.pdf" required
+           style="font:inherit;font-size:.875rem">
+    <button class="btn btn-primary" type="submit">Upload and open</button>
+  </form>
+  <p class="sub" style="margin-top:10px">PDF only, up to {{ maxmb }} MB. What you remove is
+     deleted from the file, not covered over.</p>
+</div>
+
+<div class="card">
+  <div class="pad" style="padding-bottom:0"><h2>History</h2></div>
+  {% for j in jobs %}
+  <div style="display:flex;gap:14px;align-items:center;padding:14px 24px;
+              border-top:1px solid var(--line2)">
+    <div style="flex:1 1 auto;min-width:0">
+      <a href="{{ base }}/tools/{{ j.id }}" style="font-weight:600">{{ j.name }}</a>
+      <div class="sub">{{ j.when }} &middot; {{ j.pages }} page{{ '' if j.pages == 1 else 's' }}
+        {%- if j.applied %} &middot; {{ j.boxes }} area{{ '' if j.boxes == 1 else 's' }} removed
+          {%- if j.by %} by {{ j.by }}{% endif %}
+        {%- else %} &middot; not redacted yet{% endif %}</div>
+    </div>
+    {% if j.applied %}
+    <a class="btn" href="{{ base }}/tools/{{ j.id }}/download">Download</a>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="sub" style="padding:14px 24px 22px">Nothing uploaded yet.</p>
+  {% endfor %}
+</div>
+
+</div></body></html>

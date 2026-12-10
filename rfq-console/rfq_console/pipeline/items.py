@@ -8,6 +8,23 @@ from .classify import find_codes
 
 SOURCE_TITLES = {"salesperson_note": "salesperson note", "client_text": "client email", "llm": "email body"}
 
+def printed_code(code: str | None) -> str | None:
+    """The item code AS PRINTED on the page - for storage, display and folder names.
+
+    Only characters Dropbox physically rejects are substituted. Separators are never
+    added or removed: `D1A` stays `D1A`, `OPT.1` stays `OPT.1`, `IH-LD111.1` stays
+    `IH-LD111.1`, `A/2` becomes `A-2` because Dropbox cannot hold a slash.
+
+    normalize_code() below is for COMPARISON ONLY - never for what the factory sees.
+    """
+    if not code:
+        return None
+    c = re.sub(r"\s+", " ", str(code).strip().upper())
+    c = re.sub(r'[\\/:*?"<>|]', "-", c)
+    c = c.rstrip(". ")
+    return c or None
+
+
 
 def normalize_code(code: str | None) -> str | None:
     """`DF123` -> `DF-123`, `df 123` -> `DF-123`, `GMDL-500-LT` unchanged."""
@@ -73,7 +90,7 @@ def item_from_document(file_id: int, name: str, text: str, codes: list[str]) -> 
         hyph = [c for c in codes if "-" in c]
         code = hyph[0] if hyph else (codes[0] if codes else None)
     return {
-        "code": normalize_code(code) if code else None,
+        "code": printed_code(code) if code else None,
         "raw_code": code,
         "name": description_from(name, text),
         "file_id": file_id,
@@ -140,7 +157,7 @@ def items_from_body(body: dict) -> list[dict]:
     out = []
     for i, f in enumerate(body.get("fixtures", []), 1):
         out.append({
-            "code": normalize_code(f.get("code")) if f.get("code") else None,
+            "code": printed_code(f.get("code")) if f.get("code") else None,
             "raw_code": f.get("code"),
             "name": f.get("text", "")[:160],
             "file_id": None,

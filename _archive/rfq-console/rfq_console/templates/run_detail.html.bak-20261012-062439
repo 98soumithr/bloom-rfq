@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% set active_nav = 'runs' %}
+{% block title %}{{ run.project_name or run.id }}{% endblock %}
+{% block crumbs %}<a href="{{ root }}/console/runs">Runs</a><span class="sep" aria-hidden="true">/</span><span class="crumb-current mono">{{ run.id }}</span>{% endblock %}
+{% block content %}
+<a class="back-link" href="{{ root }}/console/runs"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>All runs</a>
+<div class="page-head detail-head card hero-card">
+  <div class="detail-title">
+    <h1>{{ run.project_name or '(no project name yet)' }}</h1>
+    <div class="head-meta">
+      {% with badge = badge %}{% include "_badge.html" %}{% endwith %}
+      {% if run.safe_mode %}<span class="tag tag-warn">safe mode</span>{% endif %}
+      {% if run.pipeline_mode == 'shadow' %}<span class="tag">shadow run</span>{% endif %}
+      {% if run.auto_mail and run.status != 'ignored' %}<span class="tag tag-warn" title="Analysed and listed, but no alert email is sent for machine-generated mail">{{ {'auto_reply': 'auto-reply', 'bounce': 'bounce', 'own_alert': 'own alert'}.get(run.auto_mail, run.auto_mail) }} — no alert</span>{% endif %}
+      <span class="muted">Received <time datetime="{{ run.received_at }}" data-local>{{ run.received_at|fmt_time }}</time> · took {{ duration|fmt_duration }}</span>
+    </div>
+    {% if run.reason and not failure and not decision %}<p class="reason-line">{{ run.reason }}</p>{% endif %}
+  </div>
+  {% if run.status == 'ignored' %}
+  <div class="actions"><span class="muted small">Nothing to do: our own alert, not processed.</span></div>
+  {% elif user.is_admin %}
+  <div class="actions">
+    {% set busy = run.status in ('queued', 'running') %}
+    {% if run.status in ('failed', 'waiting_disk', 'waiting_service', 'awaiting_delivery') %}
+    <form method="post" action="{{ root }}/console/runs/{{ run.id }}/rerun" data-confirm="Rerun this run from the stage that failed? Finished stages are reused.">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="mode" value="failed">
+      <button class="btn {% if run.status == 'failed' %}btn-primary{% endif %}" {% if busy %}disabled{% endif %}>Rerun from failed stage</button>
+    </form>
+    {% endif %}
+    <form method="post" action="{{ root }}/console/runs/{{ run.id }}/rerun" data-confirm="Rerun everything from the start? Unpacking, classification and decisions are redone.">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="mode" value="start">
+      <button class="btn" {% if busy %}disabled{% endif %}>Rerun from start</button>
+    </form>
+    <form method="post" action="{{ root }}/console/runs/{{ run.id }}/rerun" data-confirm="Rerun in safe mode (no page renders, gentler processing)?">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="mode" value="safe">
+      <button class="btn" {% if busy %}disabled{% endif %}>Rerun in safe mode</button>
+    </form>
+    {% if run.status in ('failed', 'done_review') and not run.resolved %}
+    <form method="post" action="{{ root }}/console/runs/{{ run.id }}/resolve">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn btn-ghost">Mark resolved</button>
+    </form>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="actions"><span class="muted small">Viewer access — reruns need an admin.</span></div>
+  {% endif %}
+</div>
+
+{% if flash %}<div class="alert alert-info" role="status">{{ flash }}</div>{% endif %}
+{% if run.purged_at %}<div class="alert alert-info" role="status">Local files purged <time datetime="{{ run.purged_at|iso }}" data-local>{{ run.purged_at|fmt_time }}</time> after the {{ '%g'|format(retention_days) }}-day retention period (NDA). The record, timeline and events below remain; attachments, stage details and outputs are gone.</div>{% endif %}
+
+{% if failure %}
+<section class="problem card {% if failure.auto_retrying %}problem-retrying{% endif %}" aria-labelledby="problem-h">
+  <div class="problem-head">
+    <h2 id="problem-h">{% if failure.auto_retrying %}Problem — retrying automatically{% else %}Problem{% endif %}</h2>
+    <span class="cat">{{ failure.category }}</span>{% if run.resolved %} <span class="tag">resolved</span>{% endif %}
+  </div>
+  <dl class="problem-grid">
+    <dt>What went wrong</dt><dd><strong>{{ failure.title }}.</strong> {{ failure.cause }}{% if failure.stage %} <span class="muted">(stage: {{ STAGE_TITLES.get(failure.stage, failure.stage) }})</span>{% endif %}</dd>
+    <dt>Already tried</dt><dd>{% if tried %}<ul class="plain">{% for t in tried %}<li>{{ t }}</li>{% endfor %}</ul>{% else %}Nothing automatic for this kind of problem.{% endif %}</dd>
+    <dt>Suggested action</dt><dd>{{ failure.suggestion }}</dd>
+  </dl>
+</section>
+{% endif %}
+
+{% if review_notes %}
+<section class="review card">
+  <h2>Needs review</h2>
+  <ul class="plain">{% for n in review_notes %}<li>{{ n }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% include "_run_live.html" %}
+
+<div class="grid-2">
+  <section class="card">
+    <div class="card-head"><h2>Email</h2><a class="btn btn-sm btn-ghost" href="{{ root }}/console/runs/{{ run.id }}/eml">Download .eml</a></div>
+    <dl class="kv">
+      <dt>From</dt><dd>{{ run.from_addr or '—' }}</dd>
+      <dt>To</dt><dd>{{ run.to_addr or '—' }}</dd>
+      <dt>Subject</dt><dd>{{ run.subject or '(no subject)' }}</dd>
+      <dt>Received</dt><dd><time datetime="{{ run.received_at }}" data-local>{{ run.received_at|fmt_time }}</time>{% if run.email_date %} <span class="muted small">(sent {{ run.email_date }})</span>{% endif %}</dd>
+      <dt>Size</dt><dd>{{ run.eml_bytes|fmt_bytes }}</dd>
+      {% if run.gmail_id %}<dt>Gmail</dt><dd class="small"><code>{{ run.gmail_id }}</code>{% if run.gmail_label_ids %} <span class="muted">labels {{ run.gmail_label_ids }}</span>{% endif %}</dd>{% endif %}
+      <dt>Project</dt><dd><strong>{{ project.name or run.project_name or '—' }}</strong>
+        {% if project.source == 'document' %}<span class="tag tag-warn">name from document</span>{% elif project.source == 'placeholder' %}<span class="tag tag-warn">placeholder</span>{% elif project.source %}<span class="tag">from subject</span>{% endif %}
+        {% if project.detail %}<div class="small muted">{{ project.detail }}</div>{% endif %}
+        {% if project.folder and project.folder != project.name %}<div class="small muted">Folder name: {{ project.folder }}</div>{% endif %}</dd>
+    </dl>
+  </section>
+  <section class="card">
+    <h2>Decision</h2>
+    {% if decision %}
+    <dl class="kv">
+      <dt>Decision</dt><dd><span class="decision d-{{ decision.decision }}">{{ 'Process' if decision.decision == 'process' else 'Skip' }}</span> <code>{{ decision.reason_code }}</code></dd>
+      <dt>Why</dt><dd>{{ decision.reason }}</dd>
+      <dt>Model room</dt><dd>
+        {% if model_room.requested %}
+          <strong>Mentioned</strong>{% if model_room.pricing_requested %} — model-room pricing requested{% endif %}
+          {% if model_room.quantities %}<ul class="plain small">{% for q in model_room.quantities %}<li>{% if q.code %}<code>{{ q.code }}</code>: {% endif %}{{ q.qty }} <span class="muted">“{{ q.text }}”</span></li>{% endfor %}</ul>{% endif %}
+          {% if model_room.signals %}<div class="small muted">{% for s in model_room.signals[:3] %}“{{ s }}” {% endfor %}</div>{% endif %}
+          <div class="tiny muted">In full mode this writes “Yes” into MODEL ROOM COST (column Q) on every item row.</div>
+        {% else %}Not mentioned{% endif %}
+      </dd>
+      {% if run.output_path %}<dt>Dropbox</dt><dd>{% if dropbox_url %}<a href="{{ dropbox_url }}" target="_blank" rel="noopener">{{ run.output_path }}</a>{% else %}{{ run.output_path }}{% endif %}</dd>{% endif %}
+    </dl>
+    {% elif failure %}<p class="muted">No decision — the run stopped at the {{ STAGE_TITLES.get(failure.stage, failure.stage) }} stage. See the problem above.</p>
+    {% else %}<p class="muted">Not decided yet.</p>{% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <div class="card-head"><h2>Body</h2>
+    <span class="muted small">{% if body.method %}Analysed with {{ body.method }}{% endif %}{% if unpack.top %} · body from {{ unpack.top.text_source }}{% endif %}</span></div>
+  {% if body %}
+  <div class="body-split">
+    <div class="body-pane note-pane">
+      <div class="pane-label">Salesperson note{% if body.salesperson %} <span class="muted">— {{ body.salesperson|display_name }}</span>{% endif %}</div>
+      {% if body.note and body.note.strip() %}<pre class="mailtext">{{ body.note }}</pre>{% else %}<p class="muted small">No note above the forwarded thread.</p>{% endif %}
+      {% if body.instructions_ignored %}
+      <div class="ignored">
+        <div class="pane-label">Salesperson instructions — not used</div>
+        <ul class="plain small">{% for i in body.instructions_ignored %}<li>{{ i }}</li>{% endfor %}</ul>
+      </div>
+      {% endif %}
+    </div>
+    <div class="body-pane thread-pane">
+      <div class="pane-label">Client thread{% if body.split_marker %} <span class="muted">— starts at “{{ body.split_marker }}”</span>{% endif %}</div>
+      {% if body.client_thread and body.client_thread.strip() %}<pre class="mailtext scroll">{{ body.client_thread }}</pre>{% else %}<p class="muted small">No quoted client thread in the body.</p>{% endif %}
+      {% for n in unpack.nested or [] %}
+      <details class="nested" {% if not body.client_thread %}open{% endif %}>
+        <summary>Attached email: {{ n.subject or '(no subject)' }} <span class="muted">— {{ n.from|display_name }}</span></summary>
+        <pre class="mailtext scroll">{{ n.text }}</pre>
+      </details>
+      {% endfor %}
+    </div>
+  </div>
+  {% if body.fixtures %}
+  <h3>Fixture details in the body</h3>
+  <ul class="plain small fixtures">{% for f in body.fixtures %}<li><span class="tag">{{ 'salesperson note' if f.source == 'salesperson_note' else 'client email' }}</span> {{ f.text }}</li>{% endfor %}</ul>
+  {% endif %}
+  <h3>Links found</h3>
+  {% if body.links %}
+  <table class="compact">
+    <thead><tr><th>Provider</th><th>Link</th><th>Where</th></tr></thead>
+    <tbody>{% for l in body.links %}
+      <tr><td>{% if l.file_share %}<span class="tag tag-warn">{{ l.provider }}</span>{% else %}<span class="muted">other</span>{% endif %}</td>
+      <td class="break">{{ l.url }}</td><td class="small">{{ 'salesperson note' if l.source == 'salesperson_note' else 'client email' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% else %}<p class="muted small">No links.</p>{% endif %}
+  {% if unpack.warnings %}<div class="small muted">Unpack notes: {{ unpack.warnings|join('; ') }}</div>{% endif %}
+  {% else %}<p class="muted">Not analysed yet.</p>{% endif %}
+</section>
+
+
+<section class="card table-card">
+  <div class="card-head pad"><h2>Attachments</h2><span class="muted small">{{ files|length }} file(s){% if noise_count %}, {{ noise_count }} signature/logo image(s) collapsed below{% endif %}</span></div>
+  {% if files %}
+  <div class="scroll-x">
+  <table class="attachments">
+    <thead><tr>
+      <th>Name</th><th>Type</th><th class="num">Size</th><th class="num">Pages</th><th class="num">Max MP</th>
+      <th>Label</th><th class="num">Conf.</th><th>Evidence</th><th>Action</th><th></th>
+    </tr></thead>
+    <tbody>
+    {% for f in files if f.effective_label != 'noise' %}{% include "_file_row.html" %}{% endfor %}
+    </tbody>
+    {% if noise_count %}
+    <tbody class="noise-group">
+      <tr><td colspan="10"><details class="noise-toggle" id="noise-details"><summary>{{ noise_count }} signature / logo image{{ 's' if noise_count != 1 }} (ignored — decided by pixel size, bytes and inline position)</summary>
+        <table class="attachments inner"><tbody>
+        {% for f in files if f.effective_label == 'noise' %}{% include "_file_row.html" %}{% endfor %}
+        </tbody></table>
+      </details></td></tr>
+    </tbody>
+    {% endif %}
+  </table>
+  </div>
+  {% else %}<p class="muted pad">No attachments.</p>{% endif %}
+</section>
+
+{% include "_pipeline.html" %}
+
+<section class="card">
+  <div class="card-head"><h2>Items and quantities</h2><span class="muted small">{% if items_from_sheet %}As written on the factory sheet (one row per item){% elif run.pipeline_mode == 'shadow' %}Planned from documents + body (shadow mode){% else %}Planned from documents + body{% endif %}</span></div>
+  {% if items %}
+  <table class="compact items">
+    <thead><tr><th>Code</th><th>Item</th><th>Option</th><th class="num">Qty</th><th>Quantity source</th><th class="num">Document qty</th><th>Source file</th></tr></thead>
+    <tbody>{% for i in items %}
+      <tr>
+        <td class="mono">{{ i.code or '—' }}{% if i.conflict_with %} <span class="tag tag-warn" title="Same code as another, different item">conflict</span>{% endif %}</td>
+        <td>{{ i.display_code if (not i.code and i.display_code) else i.name }}{% if i.also_in %}<div class="tiny muted">also in {{ i.also_in|join(', ') }}</div>{% endif %}</td>
+        <td class="small">{{ i.option or '—' }}</td>
+        <td class="num"><strong>{{ i.qty if i.qty is not none else '—' }}</strong></td>
+        <td>{% if i.qty_source %}{{ i.qty_source }}{% else %}<span class="muted">none given</span>{% endif %}
+            {% if i.body_overrode %}<span class="tag tag-info" title="The body value replaced the document value">from body — overrides document</span>{% elif i.qty_body is not none %}<span class="tag tag-info">from body</span>{% endif %}
+            {% if i.qty_body_text %}<div class="tiny muted">“{{ i.qty_body_text }}”</div>{% endif %}</td>
+        <td class="num">{{ i.qty_doc if i.qty_doc is not none else '—' }}</td>
+        <td class="small">{{ i.file or ('email body' if i['from'] == 'body' else '—') }}</td>
+      </tr>{% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted small">No items{% if decision and decision.decision == 'skip' %} — the run was skipped{% endif %}.</p>{% endif %}
+  {% if unassigned %}
+  <div class="small"><strong>Quantities not matched to an item:</strong>
+    <ul class="plain">{% for q in unassigned %}<li>{% if q.code %}<code>{{ q.code }}</code>: {% endif %}{{ q.qty }} <span class="muted">from {{ 'salesperson note' if q.source == 'salesperson_note' else 'client email' }} — “{{ q.text }}”</span></li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+</section>
+
+
+{% if deliveries %}
+<section class="card table-card">
+  <div class="card-head pad"><h2>Delivery to Dropbox</h2><span class="muted small"><strong>Only Factory/ goes to factories.</strong> Originals, item folders (unredacted pages, images, drawings) and _INTERNAL are for Bloom only · uploaded by n8n, confirmed file by file{% if cleanup_out %} · {{ cleanup_out.server_jobs|length - cleanup_out.not_deleted }}/{{ cleanup_out.server_jobs|length }} server job(s) deleted{% endif %}{% if purge_after %} · local copies purged after <time datetime="{{ purge_after|iso }}" data-local>{{ purge_after|fmt_time }}</time>{% endif %}</span></div>
+  <div class="scroll-x">
+  <table class="compact">
+    <thead><tr><th>Dropbox path</th><th class="num">Size</th><th>Status</th><th class="num">Attempts</th><th>Last error</th></tr></thead>
+    <tbody>{% for d in deliveries %}
+      <tr><td class="break mono small"><a href="{{ root }}/console/runs/{{ run.id }}/outputs/{{ d.id }}" title="Download">{{ d.dropbox_path }}</a>{% if d.kind in ('redaction_review', 'redaction_report', 'extraction_review') %} <span class="tag tag-warn">internal</span>{% endif %}</td><td class="num">{{ d.bytes|fmt_bytes }}{% if d.oversize %} <span class="tag tag-warn">&gt;150 MB</span>{% endif %}</td>
+      <td><span class="res res-{{ {'delivered': 'ok', 'pending': 'waiting', 'failed': 'failed'}.get(d.status, d.status) }}">{{ d.status }}</span></td>
+      <td class="num">{{ d.attempts }}</td><td class="small">{{ d.last_error or '' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Alert history</h2>
+  {% if alerts %}
+  <table class="compact">
+    <thead><tr><th>Queued</th><th>To</th><th>Subject</th><th>Status</th></tr></thead>
+    <tbody>{% for a in alerts %}
+      <tr><td><time datetime="{{ a.created_at|iso }}" data-local>{{ a.created_at|fmt_time }}</time></td><td>{{ a.to_addr }}</td>
+      <td><details><summary>{{ a.subject }}</summary><pre class="mailtext">{{ a.body }}</pre></details></td>
+      <td><span class="res res-{{ {'sent': 'ok', 'failed': 'failed'}.get(a.status, 'waiting') }}">{{ a.status }}</span>{% if a.channel %} <span class="muted small">via {{ a.channel }}</span>{% endif %}{% if a.attempts %} <span class="muted small">· {{ a.attempts }} failed attempt{{ 's' if a.attempts != 1 }}</span>{% endif %}{% if a.error %}<div class="tiny {{ 'warn-text' if a.status == 'failed' else 'muted' }}">{{ a.error }}</div>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% elif run.auto_mail %}<p class="muted small">No alert: this email is machine-generated ({{ run.auto_mail|replace('_', ' ') }}), and alerting on it could loop.</p>
+  {% else %}<p class="muted small">No alerts yet — one is queued when the run finishes.</p>{% endif %}
+</section>
+{% endblock %}

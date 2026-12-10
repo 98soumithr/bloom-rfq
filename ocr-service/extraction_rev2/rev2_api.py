@@ -41,7 +41,7 @@ from pydantic import BaseModel
 
 from bloom_rfq.pipeline import extract, load_config, write_json
 from bloom_rfq.schema import ExtractionResult
-from bloom_rfq.workbook import build_factory_workbook
+from bloom_rfq.workbook import WorkbookBuildError, build_factory_workbook
 
 JOBS_ROOT = Path(os.environ.get("REV2_JOBS_ROOT", "/tmp/rev2_jobs"))
 TEMPLATE = Path(
@@ -178,20 +178,61 @@ def _process(job: dict) -> None:
         _set(job, stage=f"Building sheet for {pdf.name}")
         sheet_name = f"{folder} Factory Sheet.xlsx" if not multi else f"{folder} Factory Sheet - {stem}.xlsx"
         sheet_path = out / "sheets" / stem / sheet_name
-        report = build_factory_workbook(
-            result,
-            TEMPLATE,
-            sheet_path,
-            project_name=job["project"],
-            review_required=bool(validation["review_required"]),
-        )
+        # A document with no fixtures must not produce a sheet: an empty one
+        # used to ship AND verify as passing, because verify()'s per-row loop
+        # was an empty range (REICH, audit H3). But it must not kill the whole
+        # job either. An attachment can legitimately carry no fixtures -- a
+        # shop drawing, a rendering, a cover letter, a prior quote -- and
+        # multi-attachment RFQs are the common shape. Grand Hyatt, 16 Nov 2026:
+        # three PDFs, two extracted cleanly, and a one-page Revit drawing of
+        # the LT-157 lamp took the entire run down with it.
+        #
+        # The try/except above this, which exists to tolerate one bad document,
+        # cannot help: build_factory_workbook() is called outside it.
+        try:
+            report = build_factory_workbook(
+                result,
+                TEMPLATE,
+                sheet_path,
+                project_name=job["project"],
+                review_required=bool(validation["review_required"]),
+            )
+        except WorkbookBuildError as exc:
+            if pdf.suffix.lower() not in {".xlsx", ".xlsm"}:
+                manifest.add(f"{CONTAINER}/{stem} ORIGINAL.pdf", pdf, "original")
+            documents.append(
+                {
+                    "file": pdf.name,
+                    "fixture_count": len(result.fixtures),
+                    "review_required": True,
+                    "workbook_ok": False,
+                    "workbook_problems": [f"{type(exc).__name__}: {exc}"],
+                    "pipeline_warnings": validation.get("pipeline_warnings"),
+                    "flagged_items": sorted(validation.get("fixture_issues", {}).keys()),
+                    "no_sheet_built": True,
+                }
+            )
+            continue
         manifest.add(f"{CONTAINER}/Factory/{sheet_name}", sheet_path, "factory_sheet")
-        manifest.add(f"{CONTAINER}/{stem} ORIGINAL.pdf", pdf, "original")
+        # A spreadsheet source is never delivered. For a PDF the "original" is
+        # the redacted cut sheet and safe to hand a factory; a schedule
+        # workbook carries BIDDER 1..8, Unit Price and Extended Cost -- the
+        # designer's bid comparison. Dropping those columns from the factory
+        # sheet is not enough: shipping the original would hand the factory
+        # eight competitors' numbers in full.
+        is_sheet = pdf.suffix.lower() in {".xlsx", ".xlsm"}
+        if not is_sheet:
+            manifest.add(f"{CONTAINER}/{stem} ORIGINAL.pdf", pdf, "original")
 
         _set(job, stage=f"Preparing item folders for {pdf.name}")
         for fixture in result.fixtures:
             code = safe_name(fixture.fixture_id)
             item_pdf = out / "items" / stem / code / f"{code}.pdf"
+            if is_sheet:
+                # A schedule row is not a page: there is nothing to split, and
+                # the manifest must not promise an item PDF that cannot exist.
+                # The row already carries a flag saying no cut sheet was sent.
+                continue
             try:
                 _split_pages(pdf, fixture.pages, item_pdf)
             except Exception as exc:
@@ -219,6 +260,17 @@ def _process(job: dict) -> None:
             }
         )
 
+    # Fail the job only when NO document produced a sheet. One attachment with
+    # no fixtures is ordinary and is recorded per-document above; an RFQ where
+    # nothing at all could be read is a real failure and still fails.
+    if documents and not any(not d.get("no_sheet_built") for d in documents):
+        raise RuntimeError(
+            "no factory sheet could be built from any attachment: "
+            + "; ".join(
+                f"{d['file']}: {(d.get('workbook_problems') or ['unknown'])[0]}"
+                for d in documents
+            )[:600]
+        )
     _set(job, manifest=manifest.entries, documents=documents)
 
 
@@ -333,14 +385,24 @@ async def add_file(
     if job["status"] != "created":
         raise HTTPException(status_code=409, detail="job already started")
     data = await file.read()
-    if b"%PDF" not in data[:1024]:
+    # A fixture schedule can arrive as a spreadsheet (Ritz Carlton Nizuc
+    # Cancun, 17 Nov 2026: 18 fixtures, no cut sheets). Accepted only when the
+    # name says spreadsheet AND the bytes say zip -- the name on its own is
+    # the weak check that lets a mislabelled file through. The real suffix is
+    # kept because pipeline.extract() dispatches on it; renaming to .pdf would
+    # hand the workbook to the PDF reader.
+    upload_name = Path(file.filename or "upload.pdf").name
+    suffix = Path(upload_name.lower()).suffix
+    is_sheet = suffix in {".xlsx", ".xlsm"} and data[:2] == b"PK"
+    if not is_sheet and b"%PDF" not in data[:1024]:
         raise HTTPException(status_code=415, detail=f"not a PDF: {file.filename}")
-    name = safe_name(Path(file.filename or "upload.pdf").name)
-    if not name.lower().endswith(".pdf"):
-        name += ".pdf"
-    stem, n = name[:-4], 2
+    ext = suffix if is_sheet else ".pdf"
+    name = safe_name(upload_name)
+    if not name.lower().endswith(ext):
+        name += ext
+    stem, n = name[: -len(ext)], 2
     while name.casefold() in {f.casefold() for f in job["files"]}:
-        name = f"{stem} ({n}).pdf"
+        name = f"{stem} ({n}){ext}"
         n += 1
     (_job_dir(job_id) / "in" / name).write_bytes(data)
     _set(job, files=job["files"] + [name])

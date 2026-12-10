@@ -1,1 +1,10 @@
-<span class="badge b-{{ badge.cls }}"><span class="dot" aria-hidden="true"></span>{{ badge.text }}</span>{% if badge.detail %}<span class="badge-detail">{{ badge.detail }}</span>{% endif %}
+{#- One progress reading, used by every view in the console. -#}
+<span class="prog prog-{{ badge.cls }}">
+  <span class="badge b-{{ badge.cls }}"><span class="dot" aria-hidden="true"></span>{{ badge.text }}</span>
+  {%- if badge.bar and badge.cls in ('running', 'queued', 'waiting') %}
+  <span class="pct">{{ badge.pct }}%</span>
+  {%- endif %}
+  {%- if badge.bar %}
+  <span class="bar" role="img" aria-label="{{ badge.pct }}% complete"><span class="bar-fill" style="width: {{ badge.pct }}%"></span></span>
+  {%- endif %}
+</span>{% if badge.detail %}<span class="badge-detail">{{ badge.detail }}</span>{% endif %}

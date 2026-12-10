@@ -1,0 +1,108 @@
+"""Project-name derivation from the Bloom subject line, with a document fallback."""
+from __future__ import annotations
+
+import re
+
+# Reply / forward prefixes in several mail clients and languages.
+_REPLY_PREFIX = re.compile(r"^\s*(?:re|fwd?|fw|aw|tr|wg|sv|vs|rv|enc)\s*(?:\[\d+\])?\s*:\s*", re.I)
+# Bracketed tags like [EXTERNAL] or [Ext]
+_TAG = re.compile(r"^\s*\[[^\]]{1,20}\]\s*")
+# The RFQ prefix with any separator: "RFQ:", "RFQ -", "RFQ/", "RFQ :", "RFQ;", "RFQ –", "RFQ#"...
+_RFQ_PREFIX = re.compile(r"^\s*(?:rfq|r\.f\.q\.?|request\s+for\s+quot(?:e|ation))\s*(?:[:;/\-–—|#.,]+\s*|\s+(?=\S))", re.I)
+# The only characters Dropbox rejects in a path component. They become "-", nothing else is renamed
+# (same rule as the live SUBFOLDER n8n flow: A1 treats "Metropolis Montreal Ballroom" and
+# "Metropolis Montreal" as different projects, so no other tidying).
+DROPBOX_REJECTED = re.compile(r'[\\/:*?"<>|]')
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_WS = re.compile(r"\s+")
+
+
+def strip_subject(subject: str | None) -> str:
+    s = _WS.sub(" ", (subject or "").replace("\r", " ").replace("\n", " ")).strip()
+    changed = True
+    while changed and s:
+        changed = False
+        for pat in (_TAG, _REPLY_PREFIX, _RFQ_PREFIX):
+            new = pat.sub("", s, count=1)
+            if new != s:
+                s, changed = new.strip(), True
+    # Trailing separators left behind e.g. "Brickell -"
+    s = s.strip(" -–—:;/|,.")
+    return s
+
+
+def is_usable(name: str) -> bool:
+    if not name:
+        return False
+    letters = re.sub(r"[^A-Za-z0-9]", "", name)
+    if len(letters) < 2:
+        return False
+    # A subject that is only noise words is not a project name.
+    if name.lower() in {"rfq", "quote", "request", "pricing", "fyi", "see attached", "attached", "files", "specs"}:
+        return False
+    return True
+
+
+def dropbox_safe(name: str | None, fallback: str = "Unnamed RFQ", max_len: int = 150) -> str:
+    """The one naming rule for every Dropbox folder and file name.
+
+    Replace only the characters Dropbox rejects (\\ / : * ? " < > |) with "-", then trim trailing
+    dots and spaces (and surrounding whitespace). Control characters, which can only come from a
+    malformed header, become a space. Over-long names are cut (Dropbox allows 255 per component).
+    """
+    cleaned = DROPBOX_REJECTED.sub("-", _CONTROL.sub(" ", name or ""))
+    cleaned = cleaned.strip().rstrip(". ")
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip(". ")
+    return cleaned or fallback
+
+
+def safe_folder_name(name: str, max_len: int = 120) -> str:
+    """Project folder name (kept for callers): the Dropbox rule above."""
+    return dropbox_safe(name, "Unnamed RFQ", max_len)
+
+
+def safe_file_name(name: str, max_len: int = 150) -> str:
+    """A file name under the same rule, keeping the extension when the name has to be cut."""
+    stem, dot, ext = name.rpartition(".")
+    if not dot or len(ext) > 8:
+        return dropbox_safe(name, "file", max_len)
+    return f"{dropbox_safe(stem, 'file', max_len - len(ext) - 1)}.{DROPBOX_REJECTED.sub('-', ext)}"
+
+
+_DOC_PROJECT = re.compile(
+    r"^\s*(?:project(?:\s*name)?|job(?:\s*name)?|property)\s*[:#\-]\s*(.{3,80}?)\s*$", re.I | re.M
+)
+
+
+def name_from_document_text(text: str) -> str | None:
+    """Read a project name from a spec document ('Project: Seaport Hotel')."""
+    for m in _DOC_PROJECT.finditer(text or ""):
+        cand = m.group(1).strip(" :-_")
+        if "_" * 3 in cand or not is_usable(cand):
+            continue
+        # Stop at the next field on the same line (PDF text often runs fields together).
+        cand = re.split(r"\s{2,}|\s(?:item|date|location|designer|client|type)\s*:", cand, flags=re.I)[0]
+        cand = cand.strip(" :-")
+        if is_usable(cand):
+            return cand
+    return None
+
+
+def derive_project_name(subject: str | None, documents_text: list[tuple[str, str]] | None = None) -> dict:
+    """Return {name, source, detail}.
+
+    source is 'subject', 'document' (flagged "name from document") or 'placeholder'.
+    documents_text: list of (file name, text) for spec documents, in priority order.
+    """
+    stripped = strip_subject(subject)
+    if is_usable(stripped):
+        return {"name": stripped, "source": "subject",
+                "detail": f"From the subject {subject!r} with Fwd/RE and the RFQ prefix removed."}
+    for fname, text in documents_text or []:
+        found = name_from_document_text(text)
+        if found:
+            return {"name": found, "source": "document",
+                    "detail": f"name from document: the subject {subject!r} had no usable name, so it was read from {fname!r}."}
+    return {"name": "", "source": "placeholder",
+            "detail": f"The subject {subject!r} had no usable name and no spec document states a project."}

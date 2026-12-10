@@ -1,0 +1,9 @@
+rfq.bloomlightinggroup.com {
+    handle /rfqc/* {
+        reverse_proxy rfq-console:8090
+    }
+    handle /rfqc {
+        reverse_proxy rfq-console:8090
+    }
+    reverse_proxy n8n:5678
+}

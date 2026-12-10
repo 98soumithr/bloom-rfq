@@ -1,0 +1,67 @@
+Job acff0fcde853 submitted
+  ...running/read (0s)
+  ...running/read (45s)
+  ...running/understand (90s)
+  ...running/understand (135s)
+  ...running/verify (180s)
+  ...running/verify (225s)
+Done in 252.3s
+  [p3] [] design_firm: Floor
+  [p4] [] still named in the output: Matthews Paint (brand/supplier)
+  [p4] [] still named in the output: DesignSpec.com (software/platform)
+  [p3] [] vision sees: Phone label with partially visible contact info (bottom left)
+  [p4] [] vision sees: Website/platform name (bottom left)
+  [p5] [] vision sees: Location text (right side, rotated vertically)
+  [p1] [] removed but looks like spec: PROCUREMENT
+  [p3] [] removed but looks like spec: PROCUREMENT
+  [p3] [] removed but looks like spec: »
+  [p4] [] removed but looks like spec: #4394
+  [p4] [] removed but looks like spec: PROCUREMENT.
+  [p4] [] removed but looks like spec: 1
+  [p1] [] 'Request' is no longer readable but no box covers it
+  [p1] [] 'Quote' is no longer readable but no box covers it
+  [p4] [] 'CFCl' is no longer readable but no box covers it
+  [p1] [] identity verdict overrode a protected region - check this page in the review PDF: The Elene
+  [p1] [] identity verdict overrode a protected region - check this page in the review PDF: 0275
+  [p1] [] identity verdict overrode a protected region - check this page in the review PDF: Aug-12-26
+  [p2] [] identity verdict overrode a protected region - check this page in the review PDF: 0275
+  [p2] [] identity verdict overrode a protected region - check this page in the review PDF: Aug-12-26
+  [p3] [] identity verdict overrode a protected region - check this page in the review PDF: Aug-12-26
+  [p4] [] identity verdict overrode a protected region - check this page in the review PDF: 08/03/2026
+  [p4] [] identity verdict overrode a protected region - check this page in the review PDF: ISSUED: 08/03/2026
+  [p5] [] label kept, value only: P: 646.248.7321
+  [p5] [] label kept, value only: F: 646.248.7320
+  [p5] [] label kept, value only: W: WWW.PLDNYC.COM
+  [p2] [] label kept, value only: Phone: 763.370.1057
+  [p3] [] label kept, value only: Phone: 763.370.1057
+  [p4] [] label kept, value only: ISSUED: 08/03/2026
+  [p4] [] a guessed identity inside a sentence, matching no party in the register: Powered by
+  [p4] [] a guessed identity inside a sentence, matching no party in the register: rast
+  [p5] [] an inference with nothing else agreeing; reported, not painted: ELENE CA THE NAPA
+  [p5] [] an inference with nothing else agreeing; reported, not painted: ELENE VALLEY,
+  [p1] [] protected specification: specification reference 'project no: 0275': 0275
+  [p2] [] trimmed clear of protected specification underneath: Absolute Procurement |
+  [p2] [] protected specification: specification reference 'project no: 0275': 0275
+  [p3] [] trimmed clear of protected specification underneath: Absolute Procurement |
+  [p5] [] protected specification: part of a protected value: 5 EAST 19TH STREET
+  [p1] [] overlapped a protected spec region: 0275
+  [p1] [] identity verdict overrode a protected region - check this page in the review PDF: The Elene
+  [p1] [] identity verdict overrode a protected region - check this page in the review PDF: Aug-12-26
+  [p2] [] identity verdict overrode a protected region - check this page in the review PDF: Aug-12-26
+  [p3] [] identity verdict overrode a protected region - check this page in the review PDF: Aug-12-26
+  [p4] [] identity verdict overrode a protected region - check this page in the review PDF: 08/03/2026
+  [p2] [] trimmed clear of protected specification underneath: Absolute Procurement |
+  [p3] [] trimmed clear of protected specification underneath: Absolute Procurement |
+  [p5] [] large unreadable area vision thinks may identify a party -- not painted, check by eye
+  [p5] [] large unreadable area vision thinks may identify a party -- not painted, check by eye
+  [p3] [] verifier reports 'Floor' (design_firm) - not a known identity, not painted; check by eye
+  [p3] [] verifier reports '' (?) - not a known identity, not painted; check by eye
+  [p5] [] verifier reports '' (?) - not a known identity, not painted; check by eye
+  [p4] [] verifier reports 'Matthews Paint' (brand/supplier) - not a known identity, not painted; check by eye
+  [p1] [] faint-text OCR pass ran; text layer ignored (quality 0.0)
+  [p2] [] coloured-text OCR pass ran; faint-text OCR pass ran
+  [p3] [] rotated OCR pass ran (vertical text suspected); coloured-text OCR pass ran; faint-text OCR pass ran
+  [p4] [] rotated OCR pass ran (vertical text suspected); coloured-text OCR pass ran; faint-text OCR pass ran
+  [p5] [] rotated OCR pass ran (vertical text suspected); faint-text OCR pass ran
+
+Entities: [{"type": "procurement_agent", "name": "Absolute Procurement"}, {"type": "bloom", "name": "Bloom Lighting Group"}, {"type": "client_hotel_owner", "name": "The Elene"}, {"type": "design_firm", "name": "Parts and Labor Design"}]
